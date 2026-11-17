@@ -7,50 +7,104 @@ use crate::dnsmini::{Answer, Record};
 use crate::model::Lead;
 use serde::Serialize;
 
+/// Poziom ryzyka higieny poczty — do sortowania i SLA.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    #[default]
+    Unknown,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl std::fmt::Display for Risk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Risk::Unknown => "unknown",
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+            Risk::Critical => "critical",
+        };
+        write!(f, "{s}")
+    }
+}
+
 /// Wynik pasywnego audytu domeny (tylko publiczny DNS; zero aktywnego skanu).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DnsAudit {
     pub domain: String,
     pub has_mx: bool,
     pub mx: Vec<String>,
+    pub ns: Vec<String>,
     pub spf: Option<String>,
     pub dmarc: Option<String>,
     pub a_records: Vec<String>,
     pub nxdomain: bool,
+    /// Higiena poczty 0–100 (im wyżej, tym lepiej).
+    pub hygiene: u8,
+    pub risk: Risk,
     /// Krótkie wnioski sprzedażowe („brak DMARC", „SPF zbyt łagodny"...).
     pub findings: Vec<String>,
 }
 
 impl DnsAudit {
-    /// Interpretacja zebranych rekordów (reguły MVP, deterministyczne).
+    /// Interpretacja zebranych rekordów (deterministyczna, idempotentna).
     pub fn analyze(&mut self) {
+        self.findings.clear();
+        self.hygiene = 100;
+        self.risk = Risk::Low;
+        let mut score = 100i32;
+
         if self.nxdomain {
             self.findings
                 .push("domena nie istnieje (NXDOMAIN) — mail odbije".into());
+            self.hygiene = 0;
+            self.risk = Risk::Critical;
             return;
         }
         if !self.has_mx {
+            score -= 30;
             self.findings
                 .push("brak MX — domena nie odbiera maila (kontakt inny kanał)".into());
         }
         match &self.spf {
-            None => self
-                .findings
-                .push("brak SPF — spoofing nazwy domeny trywialny".into()),
-            Some(spf) if spf.contains("+all") || spf.contains("?all") => self
-                .findings
-                .push("SPF przepuszcza wszystko (+all/?all) — zerowa ochrona".into()),
+            None => {
+                score -= 25;
+                self.findings
+                    .push("brak SPF — spoofing nazwy domeny trywialny".into());
+            }
+            Some(spf) if spf.contains("+all") || spf.contains("?all") => {
+                score -= 20;
+                self.findings
+                    .push("SPF przepuszcza wszystko (+all/?all) — zerowa ochrona".into());
+            }
             _ => {}
         }
         match &self.dmarc {
-            None => self
-                .findings
-                .push("brak DMARC — brak raportowania i polityki spoofingu".into()),
-            Some(d) if d.contains("p=none") => self
-                .findings
-                .push("DMARC p=none — tylko monitoring, brak egzekwowania".into()),
+            None => {
+                score -= 30;
+                self.findings
+                    .push("brak DMARC — brak raportowania i polityki spoofingu".into());
+            }
+            Some(d) if d.contains("p=none") => {
+                score -= 10;
+                self.findings
+                    .push("DMARC p=none — tylko monitoring, brak egzekwowania".into());
+            }
+            Some(d) if d.contains("p=quarantine") => {
+                score -= 5;
+            }
             _ => {}
         }
+        self.hygiene = score.clamp(0, 100) as u8;
+        self.risk = match self.hygiene {
+            0..=49 => Risk::High,
+            50..=79 => Risk::Medium,
+            _ => Risk::Low,
+        };
         if self.findings.is_empty() {
             self.findings
                 .push("higiena DNS poprawna (MX+SPF+DMARC) — lead technicznie dojrzały".into());
@@ -83,6 +137,13 @@ pub fn collect(domain: &str, answers: &[(&str, Answer)]) -> DnsAudit {
                     }
                 }
             }
+            "NS" => {
+                for r in &ans.records {
+                    if let Record::Ns(ns) = r {
+                        a.ns.push(ns.clone());
+                    }
+                }
+            }
             "TXT" => {
                 for t in ans.txt_strings() {
                     let tl = t.to_lowercase();
@@ -101,6 +162,11 @@ pub fn collect(domain: &str, answers: &[(&str, Answer)]) -> DnsAudit {
             _ => {}
         }
     }
+    // Kolejność rekordów w odpowiedzi DNS nie jest gwarantowana; sortujemy,
+    // żeby snapshoty i manifesty były identyczne między runami.
+    a.mx.sort();
+    a.ns.sort();
+    a.a_records.sort();
     a
 }
 
@@ -149,8 +215,10 @@ pub fn brief_markdown(l: &Lead, audit: Option<&DnsAudit>) -> String {
     ));
     if let Some(a) = audit {
         out.push_str(&format!(
-            "- **DNS-audit ({}):** {}\n",
+            "- **DNS-audit ({}):** higiena {}/100, ryzyko {}; {}\n",
             a.domain,
+            a.hygiene,
+            a.risk,
             if a.findings.is_empty() {
                 "brak danych".into()
             } else {
@@ -158,6 +226,11 @@ pub fn brief_markdown(l: &Lead, audit: Option<&DnsAudit>) -> String {
             }
         ));
     }
+    out.push_str("\n## Dlaczego ten lead\n\n");
+    for part in l.score_breakdown() {
+        out.push_str(&format!("- {:+} pkt — {}\n", part.points, part.reason));
+    }
+    out.push_str(&format!("\n**Razem: {} pkt ({})**\n", l.score(), l.tier()));
     out.push_str("\n## Szkic maila\n\n");
     out.push_str(&format!(
         "Temat: Bezpieczeństwo IT {} — 2 rzeczy na wczoraj (KSC 3.10)\n\n",
@@ -203,7 +276,7 @@ mod tests {
             dmarc: None,
             a_records: vec![],
             nxdomain: false,
-            findings: vec![],
+            ..Default::default()
         }
     }
 
@@ -224,6 +297,29 @@ mod tests {
         a.analyze();
         assert!(!a.is_attack_surface_signal());
         assert!(a.findings[0].contains("poprawna"));
+        assert_eq!(a.hygiene, 100);
+        assert_eq!(a.risk, Risk::Low);
+    }
+
+    #[test]
+    fn analyze_liczy_higiene_i_ryzyko() {
+        let mut a = audit_fixture();
+        a.analyze();
+        assert_eq!(a.hygiene, 45);
+        assert_eq!(a.risk, Risk::High);
+        a.analyze(); // idempotentne: bez duplikatów findings
+        assert_eq!(a.findings.len(), 2);
+    }
+
+    #[test]
+    fn dmarc_p_none_to_medium_nie_critical() {
+        let mut a = audit_fixture();
+        a.spf = Some("v=spf1 mx -all".into());
+        a.dmarc = Some("v=DMARC1; p=none".into());
+        a.analyze();
+        assert_eq!(a.hygiene, 90);
+        assert_eq!(a.risk, Risk::Low);
+        assert!(a.findings.iter().any(|f| f.contains("p=none")));
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
     let app = Router::new()
         .route("/", get(index))
         .route("/assets/graph-engine.js", get(asset_engine_js))
+        .route("/api/health", get(api_health))
+        .route("/api/version", get(api_version))
         .route("/api/stats", get(api_stats))
         .route("/api/podmioty", get(api_podmioty))
         .route("/api/podmiot/:id", get(api_podmiot))
@@ -153,7 +155,7 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
             "WYŁĄCZONA — ustaw SCRYER_TOKEN, by chronić API (obowiązkowe przy SCRYER_HOST=0.0.0.0)"
         }
     );
-    println!("  endpointy: /api/stats /api/podmioty /api/podmiot/:id /api/query /api/tenders /api/graph /api/ai /api/discover /api/attack-surface");
+    println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/tenders /api/graph /api/ai /api/discover /api/attack-surface");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
 
@@ -167,6 +169,35 @@ async fn asset_engine_js() -> impl IntoResponse {
         [(axum::http::header::CONTENT_TYPE, "application/javascript")],
         ASSET_ENGINE_JS,
     )
+}
+
+// --------------------------------------------------------------- health ---
+
+async fn api_version() -> Json<Value> {
+    Json(json!({
+        "engine": "scryer-core",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+/// Tani health-check dla load balancera / systemd watchdog.
+async fn api_health(State(s): State<S>) -> ApiResult {
+    let onto = lock_onto(&s);
+    let ok: i64 = onto
+        .conn()
+        .query_row("SELECT 1", [], |r| r.get(0))
+        .unwrap_or(0);
+    if ok != 1 {
+        return Err(AppError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database unavailable".into(),
+        ));
+    }
+    Ok(Json(json!({
+        "status": "ok",
+        "engine": "scryer-core",
+        "version": env!("CARGO_PKG_VERSION"),
+    })))
 }
 
 // ---------------------------------------------------------------- stats ---
@@ -206,6 +237,7 @@ async fn api_stats(State(s): State<S>) -> ApiResult {
         "hot": hot,
         "warm": warm,
         "sektors": sektors,
+        "version": env!("CARGO_PKG_VERSION"),
     })))
 }
 

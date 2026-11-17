@@ -4,7 +4,7 @@
 //! jako sygnał sprzedażowy i personalizacja maili).
 
 use crate::model::Lead;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
@@ -96,7 +96,24 @@ pub fn run(leads: Vec<Lead>) -> (Vec<Lead>, PipelineReport) {
     (ranked, rep)
 }
 
-/// Eksport CSV pod Brevo: nagłówek + wiersze, escaping ';'.
+/// Komórka CSV: quoting RFC 4180 + neutralizacja formuł arkusza.
+///
+/// Dane pochodzą z publicznych źródeł, więc nazwa organizacji może zaczynać
+/// się od `=`/`+`/`-`/`@`. Bez prefiksu `'` Excel/LibreOffice potraktowałby
+/// ją jako formułę (CSV injection).
+fn csv_cell(value: &str) -> String {
+    let mut value = value.to_string();
+    if matches!(value.chars().next(), Some('=' | '+' | '-' | '@')) {
+        value.insert(0, '\'');
+    }
+    if value.contains([';', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value
+    }
+}
+
+/// Eksport CSV pod Brevo: nagłówek + wiersze, poprawne cytowanie pól.
 pub fn export_csv(leads: &[Lead]) -> String {
     let mut out = String::from("EMAIL;ORG;SECTOR;VOIVODESHIP;SCORE;TIER;HOOKS;SOURCE\n");
     for l in leads {
@@ -106,20 +123,70 @@ pub fn export_csv(leads: &[Lead]) -> String {
             .map(|h| h.label())
             .collect::<Vec<_>>()
             .join(" | ");
-        let esc = |s: &str| s.replace(';', ",").replace('\n', " ");
         out.push_str(&format!(
             "{};{};{};{};{};{};{};{}\n",
-            esc(l.email.trim()),
-            esc(&l.org),
+            csv_cell(l.email.trim()),
+            csv_cell(&l.org),
             l.sector,
-            esc(&l.voivodeship),
+            csv_cell(&l.voivodeship),
             l.score(),
             l.tier(),
-            esc(&hooks),
-            esc(&l.source),
+            csv_cell(&hooks),
+            csv_cell(&l.source),
         ));
     }
     out
+}
+
+/// Pełny eksport JSON: wynik z rozbiciem na powody + manifest audytowy.
+/// Determinizm: bez timestampów i losowej kolejności.
+pub fn export_json(leads: &[Lead]) -> String {
+    #[derive(Serialize)]
+    struct Row<'a> {
+        id: String,
+        org: &'a str,
+        email: &'a str,
+        domain: Option<String>,
+        sector: String,
+        voivodeship: &'a str,
+        city: &'a str,
+        pop: u32,
+        email_verified: bool,
+        score: u32,
+        tier: &'static str,
+        hooks: Vec<String>,
+        score_breakdown: Vec<crate::model::ScorePart>,
+        source: &'a str,
+    }
+
+    let rows: Vec<Row> = leads
+        .iter()
+        .map(|l| Row {
+            id: l.id(),
+            org: &l.org,
+            email: &l.email,
+            domain: l.effective_domain(),
+            sector: l.sector.to_string(),
+            voivodeship: &l.voivodeship,
+            city: &l.city,
+            pop: l.pop,
+            email_verified: l.email_verified,
+            score: l.score(),
+            tier: l.tier(),
+            hooks: l.hooks.iter().map(|h| h.label().to_string()).collect(),
+            score_breakdown: l.score_breakdown(),
+            source: &l.source,
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&serde_json::json!({
+        "engine": "scryer-core",
+        "version": env!("CARGO_PKG_VERSION"),
+        "count": rows.len(),
+        "manifest": manifest_hash(leads),
+        "leads": rows,
+    }))
+    .unwrap_or_else(|_| "{}".into())
 }
 
 /// Wczytanie wsadu JSON: albo [Lead], albo {"leads":[...]}.
@@ -256,8 +323,50 @@ mod tests {
             lines[0],
             "EMAIL;ORG;SECTOR;VOIVODESHIP;SCORE;TIER;HOOKS;SOURCE"
         );
-        assert!(lines[1].contains("ZWiK, Police"));
+        assert!(lines[1].contains("\"ZWiK; Police\""));
         assert!(lines[1].ends_with("WARM;NIS2: środki do 3.04.2027;test"));
+    }
+
+    #[test]
+    fn csv_neutralizuje_formule_i_cudzyslowy() {
+        let l = lead(
+            "=HYPERLINK(\"http://x\")",
+            "a@a.pl",
+            Sector::Other,
+            vec![],
+            false,
+        );
+        let csv = export_csv(&[l]);
+        let row = csv.lines().nth(1).unwrap();
+        assert!(row.contains("'=HYPERLINK(\"\"http://x\"\")"));
+        assert_eq!(row.matches(';').count(), 7);
+    }
+
+    #[test]
+    fn score_breakdown_sumuje_sie_do_score() {
+        let l = lead(
+            "Szpital Kliniczny",
+            "jan@gmail.com",
+            Sector::Health,
+            vec![Hook::KscDeadline(3), Hook::CezRecommendation],
+            true,
+        );
+        let sum: i32 = l.score_breakdown().iter().map(|p| p.points).sum();
+        assert_eq!(sum.max(0) as u32, l.score());
+        assert!(l
+            .score_breakdown()
+            .iter()
+            .any(|p| p.points == -4 && p.reason.contains("freemail")));
+    }
+
+    #[test]
+    fn export_json_ma_manifest_i_powody() {
+        let l = lead("A", "a@a.pl", Sector::Water, vec![], false);
+        let json = export_json(&[l]);
+        assert!(json.contains("\"manifest\""));
+        assert!(json.contains("\"score_breakdown\""));
+        assert!(json.contains("sektor: wodociagi"));
+        assert!(json.contains("\"version\""));
     }
 
     #[test]

@@ -101,6 +101,13 @@ impl Hook {
     }
 }
 
+/// Składnik wyniku — każdy punkt ma jawny powód (audit-ready).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScorePart {
+    pub reason: String,
+    pub points: i32,
+}
+
 /// Pojedynczy lead (wiersz z seeda / eksportu BIP / scrapu).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lead {
@@ -135,30 +142,29 @@ impl Lead {
         out.iter().map(|b| format!("{b:02x}")).collect::<String>()[..16].to_string()
     }
 
-    /// Wynik (0..=30+): sektor + hooki + jakość kontaktu. Przezroczysty, audit-ready.
-    ///
-    /// v0.2: sygnały instytucjonalne (kliniczne/wojskowe/MSWiA = zamożniejsze
-    /// i bardziej narażone), boost lokalny (zachodniopomorskie = nasz region,
-    /// pilotaż face-to-face), kara za freemail (prywatne skrzynki nie grają w B2B).
-    pub fn score(&self) -> u32 {
-        let mut s = self.sector.weight();
+    /// Punkty za pojedynczy hook (wspólne dla `score` i rozbicia).
+    fn hook_points(hook: &Hook) -> i32 {
+        match hook {
+            Hook::KscDeadline(days) if *days <= 7 => 5,
+            Hook::KscDeadline(_) => 3,
+            Hook::Nis2Window => 2,
+            Hook::TenderActive => 4,
+            Hook::CezRecommendation => 2,
+        }
+    }
+
+    /// Szybki wynik bez alokacji — używany w sortowaniu rankingu.
+    fn raw_score(&self) -> i32 {
+        let mut s = self.sector.weight() as i32;
         for hook in &self.hooks {
-            s += match hook {
-                Hook::KscDeadline(days) if *days <= 7 => 5,
-                Hook::KscDeadline(_) => 3,
-                Hook::Nis2Window => 2,
-                Hook::TenderActive => 4,
-                Hook::CezRecommendation => 2,
-            };
+            s += Self::hook_points(hook);
         }
         if self.email_verified {
             s += 3;
         }
-        // instytucjonalne = najwyższy priorytet kampanii (v0.2)
         if self.is_institutional() {
             s += 3;
         }
-        // lokalny boost — nasz region, kontakt osobisty realny (v0.2)
         if self
             .voivodeship
             .trim()
@@ -166,11 +172,63 @@ impl Lead {
         {
             s += 2;
         }
-        // freemail = prywatna skrzynka, martwy tor w outreachu B2B (v0.2)
         if Self::is_freemail(&self.email) {
-            s = s.saturating_sub(4);
+            s -= 4;
         }
         s
+    }
+
+    /// Rozbicie wyniku na powody. `score()` jest sumą tych składników
+    /// (przyciętą do zera), więc każdy punkt da się wytłumaczyć klientowi.
+    pub fn score_breakdown(&self) -> Vec<ScorePart> {
+        let mut parts = vec![ScorePart {
+            reason: format!("sektor: {}", self.sector),
+            points: self.sector.weight() as i32,
+        }];
+        for hook in &self.hooks {
+            parts.push(ScorePart {
+                reason: hook.label().to_string(),
+                points: Self::hook_points(hook),
+            });
+        }
+        if self.email_verified {
+            parts.push(ScorePart {
+                reason: "email zweryfikowany".into(),
+                points: 3,
+            });
+        }
+        if self.is_institutional() {
+            parts.push(ScorePart {
+                reason: "instytucja kluczowa".into(),
+                points: 3,
+            });
+        }
+        if self
+            .voivodeship
+            .trim()
+            .eq_ignore_ascii_case("zachodniopomorskie")
+        {
+            parts.push(ScorePart {
+                reason: "region pilotażu (zachodniopomorskie)".into(),
+                points: 2,
+            });
+        }
+        if Self::is_freemail(&self.email) {
+            parts.push(ScorePart {
+                reason: "freemail (martwy tor B2B)".into(),
+                points: -4,
+            });
+        }
+        parts
+    }
+
+    /// Wynik (0..=30+): sektor + hooki + jakość kontaktu. Przezroczysty, audit-ready.
+    ///
+    /// v0.2: sygnały instytucjonalne (kliniczne/wojskowe/MSWiA = zamożniejsze
+    /// i bardziej narażone), boost lokalny (zachodniopomorskie = nasz region,
+    /// pilotaż face-to-face), kara za freemail (prywatne skrzynki nie grają w B2B).
+    pub fn score(&self) -> u32 {
+        self.raw_score().max(0) as u32
     }
 
     /// Klasyczny domena-koniec jest freemailem (wp/op/onet/gmail/...).

@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 62 testy jednostkowe, parser DNS testowany na
+1. **Code over claims** — 76 testów jednostkowych, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -35,11 +35,20 @@ LOAD (JSON: seed/BIP/BZP) → VALIDATE → DEDUPE → SCORE → ENRICH (pasywny 
 # ranking + CSV pod Brevo:
 SCRYER_OUT=brevo-import.csv scryer-core score seed/leads-demo.json
 
+# ten sam ranking z pełnym rozbiciem punktów i manifestem sha256:
+SCRYER_OUT=ranking.json scryer-core score seed/leads-demo.json --json
+
 # snapshot JSON + briefy .md per lead (z pasywnym DNS-auditem):
 scryer-core briefs seed/leads-demo.json briefs/
 
-# serwer DNS konfigurowalny (default 1.1.1.1):
-SCRYER_DNS=9.9.9.9 scryer-core briefs seed/leads-demo.json briefs/
+# szybki, równoległy audyt higieny poczty (MX/NS/SPF/DMARC/A) → JSON:
+SCRYER_OUT=dns-audit.json scryer-core audit seed/leads-demo.json
+
+# serwer DNS i liczba workerów (default 1.1.1.1, 8):
+SCRYER_DNS=9.9.9.9 SCRYER_DNS_WORKERS=16 scryer-core briefs seed/leads-demo.json briefs/
+
+# wersja silnika:
+scryer-core version
 
 # konsola + API (domyślnie 127.0.0.1):
 SCRYER_DB=seed/scryer.db scryer-core serve
@@ -62,11 +71,21 @@ SCRYER_TOKEN="$(openssl rand -hex 32)" SCRYER_DB=seed/scryer.db scryer-core serv
 
 Tiere: **HOT** ≥15 (1. fala), **WARM** 10–14 (2. fala), **COLD** <10 (nurture).
 
+Każdy wynik ma **rozbicie punktów** (`score_breakdown`): sektor, konkretny hook,
+weryfikacja e-maila, typ instytucji, region pilotażu i kara za freemail. To samo
+rozbicie trafia do eksportu JSON i do briefu — zero czarnej skrzynki.
+
 ## DNS-audit (pasywny, bez skanowania)
 
-Dla każdej domeny leadu: MX + SPF + DMARC + A. Znajdowania typu
-„brak DMARC — spoofing trywialny" trafiają wprost do briefu
-(personalizacja 1:1, zero cold-genericu).
+Dla każdej domeny leadu: MX + NS + SPF + DMARC + A. Audyt liczy **higienę
+0–100** i poziom ryzyka (`critical/high/medium/low`), a znaleziska typu
+„brak DMARC — spoofing trywialny" trafiają wprost do briefu (personalizacja
+1:1, zero cold-genericu). Domeny są deduplikowane i sprawdzane równolegle
+(`SCRYER_DNS_WORKERS`, domyślnie 8), więc 100 leadów nie oznacza 100×7 timeoutów.
+
+CSV jest cytowany zgodnie z RFC 4180 i neutralizuje formuły arkusza
+(`=`, `+`, `-`, `@`), a JSON zawiera deterministyczny manifest sha256 całego
+rankingu — gotowy do audytu i diffowania między runami.
 
 ## Architektura
 
@@ -104,6 +123,8 @@ GET /api/timeline?limit=300   # interakcje + audyt jednym strumieniem
 - [x] MVP: pipeline scoring + CSV Brevo
 - [x] Pasywny DNS-audit + briefy
 - [x] Graf powiązań (org↔domena↔osoba + wspólne MX/NS/IP) + timeline
+- [x] v0.2: wyjaśnialny scoring, CSV/JSON audit-ready, równoległy DNS-audit,
+      higiena/ryzyko domeny, `/api/health` i `/api/version`
 - [ ] Konektory BZP/BIP (harmonogram: po domknięciu kampanii E1)
 - [ ] Integracja z Talusem (zdarzenia jako sygnały do scoringu)
 

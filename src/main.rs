@@ -13,8 +13,12 @@ use std::path::Path;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("score") if args.len() >= 3 => cmd_score(&args[2]),
+        Some("score") if args.len() >= 3 => cmd_score(&args[2], args.iter().any(|a| a == "--json")),
         Some("briefs") if args.len() >= 4 => cmd_briefs(&args[2], &args[3]),
+        Some("audit") if args.len() >= 3 => cmd_audit(&args[2]),
+        Some("version" | "--version" | "-V") => {
+            println!("scryer-core {}", env!("CARGO_PKG_VERSION"))
+        }
         Some("send") if args.len() >= 3 => cmd_send(&args[2]),
         Some("tenders") if args.len() >= 3 => cmd_tenders(&args[2]),
         Some("import") if args.len() >= 3 => cmd_import(&args[2..]),
@@ -28,8 +32,9 @@ fn main() {
         Some("demo") => cmd_demo(),
         _ => {
             eprintln!("użycie:");
-            eprintln!("  scryer-core score <leads.json>              (SCRYER_OUT=plik.csv, SCRYER_DNS=serwer)");
-            eprintln!("  scryer-core briefs <leads.json> <katalog>    (SCRYER_DNS=serwer)");
+            eprintln!("  scryer-core score <leads.json> [--json]      (SCRYER_OUT=plik.csv|json, SCRYER_DNS=serwer)");
+            eprintln!("  scryer-core briefs <leads.json> <katalog>    (SCRYER_DNS=serwer, SCRYER_DNS_WORKERS=8)");
+            eprintln!("  scryer-core audit <leads.json>               (równoległy DNS-audit → JSON; SCRYER_OUT, SCRYER_DNS_WORKERS)");
             eprintln!("  scryer-core send <leads.json>                (DRY-RUN domyślnie; SCRYER_CONFIRM=yes = wyślij;");
             eprintln!("                  SCRYER_RESEND_KEY=klucz, SCRYER_FROM=adres, SCRYER_DAILY_LIMIT=20, SCRYER_OUTBOX=outbox.jsonl)");
             eprintln!("  scryer-core report                            (statystyki kampanii z outbox.jsonl)");
@@ -47,17 +52,28 @@ fn main() {
     }
 }
 
-fn cmd_score(path: &str) {
+fn cmd_score(path: &str, as_json: bool) {
     let raw =
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
     let leads = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let (ranked, rep) = score::run(leads);
     println!("scryer: {}", rep.line());
     println!("manifest: {}", score::manifest_hash(&ranked));
-    let csv = score::export_csv(&ranked);
-    let out = std::env::var("SCRYER_OUT").unwrap_or_else(|_| "brevo-import.csv".into());
-    std::fs::write(&out, csv).expect("zapis CSV");
-    println!("CSV → {out}");
+    let (out, payload, label) = if as_json {
+        (
+            std::env::var("SCRYER_OUT").unwrap_or_else(|_| "scryer-export.json".into()),
+            score::export_json(&ranked),
+            "JSON",
+        )
+    } else {
+        (
+            std::env::var("SCRYER_OUT").unwrap_or_else(|_| "brevo-import.csv".into()),
+            score::export_csv(&ranked),
+            "CSV",
+        )
+    };
+    std::fs::write(&out, payload).expect("zapis eksportu");
+    println!("{label} → {out}");
     for l in ranked.iter().take(10) {
         println!(
             "  [{:>3}] {:4} {:24} {}",
@@ -109,9 +125,65 @@ fn cmd_briefs(path: &str, outdir: &str) {
     }
 }
 
+fn cmd_audit(path: &str) {
+    let raw =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let leads = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
+    let (ranked, rep) = score::run(leads);
+    let server = std::env::var("SCRYER_DNS").unwrap_or_else(|_| "1.1.1.1".into());
+    println!(
+        "scryer: {} | równoległy DNS-audit via {} (workers: {})",
+        rep.line(),
+        server,
+        std::env::var("SCRYER_DNS_WORKERS").unwrap_or_else(|_| "8".into())
+    );
+
+    let audits = store::audit_all(&ranked, &server);
+    let mut critical = 0;
+    let mut high = 0;
+    for a in audits.values() {
+        match a.risk {
+            export::Risk::Critical => critical += 1,
+            export::Risk::High => high += 1,
+            _ => {}
+        }
+    }
+    let out = std::env::var("SCRYER_OUT").unwrap_or_else(|_| "dns-audit.json".into());
+    let payload = serde_json::json!({
+        "engine": "scryer-core",
+        "version": env!("CARGO_PKG_VERSION"),
+        "count": audits.len(),
+        "critical": critical,
+        "high": high,
+        "audits": audits.values().collect::<Vec<_>>(),
+    });
+    std::fs::write(
+        &out,
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
+    )
+    .expect("zapis audytu");
+    println!(
+        "audit: {} domen | critical={} high={} | JSON → {out}",
+        audits.len(),
+        critical,
+        high
+    );
+    for (d, a) in &audits {
+        if matches!(a.risk, export::Risk::Critical | export::Risk::High) {
+            println!(
+                "  [{:8}] {:3}/100 {} — {}",
+                a.risk.to_string(),
+                a.hygiene,
+                d,
+                a.findings.join("; ")
+            );
+        }
+    }
+}
+
 fn cmd_demo() {
     println!("seed demo: seed/leads-demo.json → score");
-    cmd_score("seed/leads-demo.json");
+    cmd_score("seed/leads-demo.json", false);
 }
 
 fn db_path() -> std::path::PathBuf {

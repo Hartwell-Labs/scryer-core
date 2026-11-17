@@ -1,6 +1,6 @@
 [package]
 name = "scryer-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "LicenseRef-Proprietary"
 description = "Hartwell Labs — lead intelligence engine (BZP/BIP ingestion, KSC/NIS2 scoring, campaign export)"

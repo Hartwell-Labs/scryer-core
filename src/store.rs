@@ -5,39 +5,33 @@
 use crate::dnsmini::Answer;
 use crate::export::{collect, DnsAudit};
 use crate::model::Lead;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-/// Pasywny DNS-audit domeny leadu (MX + TXT + A; server configurable, timeout 2 s).
+/// Pasywny DNS-audit domeny leadu (MX + NS + TXT/SPF + A + DMARC, timeout 2 s).
 /// Zero aktywnego skanowania — zapytania równoważne zwykłemu resolverowi.
 pub fn audit_domain(domain: &str, server: &str) -> DnsAudit {
     let t = Duration::from_secs(2);
     let mut answers: Vec<(&str, Answer)> = Vec::new();
-    let dmarc_name = format!("_dmarc.{domain}");
-    for (kind, name, qtype) in [
-        ("MX", domain, 15u16),
-        ("TXT", domain, 16),
-        ("A", domain, 1),
-        ("TXT", dmarc_name.as_str(), 16),
-    ] {
-        match crate::dnsmini::query(name, qtype, server, t) {
-            Ok(ans) => answers.push((kind, ans)),
-            Err(_) => continue, // timeout/serwer martwy → traktuj jak brak danych
+    for (kind, qtype) in [("MX", 15u16), ("NS", 2), ("TXT", 16), ("A", 1)] {
+        if let Ok(ans) = crate::dnsmini::query(domain, qtype, server, t) {
+            answers.push((kind, ans));
         }
     }
+
+    // DMARC żyje pod _dmarc.<domain>; trzymamy odpowiedź osobno, żeby awaria
+    // jednego z wcześniejszych zapytań nie przesuwała indeksów.
+    let dmarc_name = format!("_dmarc.{domain}");
+    let dmarc_answer = crate::dnsmini::query(&dmarc_name, 16, server, t).ok();
+
     let mut audit = collect(domain, &answers);
-    // DMARC siedzi pod _dmarc.<domain> — TXT z tej odpowiedzi wyciągamy osobno
-    if let Some((_, ans)) = answers.iter().find(|(k, _)| *k == "TXT" && false) {
-        let _ = ans; // (logika DMARC poniżej bez hacków)
-    }
-    // ponownie: zbierz TXT z zapytania o _dmarc — answers[3] jeśli było
-    if let Some(ans) = answers.get(3).map(|(_, a)| a.clone()) {
+    if let Some(ans) = dmarc_answer {
         if !ans.is_nxdomain() {
             if let Some(d) = ans
                 .txt_strings()
                 .into_iter()
-                .find(|t| t.starts_with("v=DMARC1"))
+                .find(|t| t.to_lowercase().starts_with("v=dmarc1"))
             {
                 audit.dmarc = Some(d);
             }
@@ -47,15 +41,50 @@ pub fn audit_domain(domain: &str, server: &str) -> DnsAudit {
     audit
 }
 
-/// Audyt całego rankingu (sekwencyjnie; MVP nie robi równoległości — przewidywalność).
+/// Liczba równoległych audytów DNS (1 = tryb sekwencyjny).
+fn dns_workers() -> usize {
+    std::env::var("SCRYER_DNS_WORKERS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(8)
+        .clamp(1, 32)
+}
+
+/// Audyt całego rankingu. Domeny są deduplikowane i dzielone między wątki,
+/// a wynik wraca jako posortowana mapa — kolejność i manifest pozostają
+/// deterministyczne niezależnie od liczby workerów.
 pub fn audit_all(leads: &[Lead], server: &str) -> BTreeMap<String, DnsAudit> {
-    let mut out = BTreeMap::new();
-    for l in leads {
-        if let Some(d) = l.effective_domain() {
-            out.entry(d.clone())
-                .or_insert_with(|| audit_domain(&d, server));
-        }
+    let domains: Vec<String> = leads
+        .iter()
+        .filter_map(|l| l.effective_domain())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if domains.is_empty() {
+        return BTreeMap::new();
     }
+
+    let workers = dns_workers().min(domains.len());
+    let chunk_size = domains.len().div_ceil(workers);
+    let mut out = BTreeMap::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = domains
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|d| (d.clone(), audit_domain(d, server)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for handle in handles {
+            if let Ok(rows) = handle.join() {
+                out.extend(rows);
+            }
+        }
+    });
     out
 }
 
@@ -68,6 +97,12 @@ pub fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_all_pusta_lista_nie_dzwoni_do_sieci() {
+        let audits = audit_all(&[], "127.0.0.1");
+        assert!(audits.is_empty());
+    }
 
     #[test]
     fn write_json_pisze_pretty() {
