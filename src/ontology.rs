@@ -101,10 +101,9 @@ impl Ontology {
         if let Some(o) = opis {
             if !o.is_empty() {
                 let _ = self.conn.execute(
-                    "UPDATE podmiot SET ksc_status = ksc_status WHERE id = ?1",
-                    params![id],
+                    "UPDATE podmiot SET opis = COALESCE(NULLIF(opis,''), ?1) WHERE id = ?2",
+                    params![o, id],
                 );
-                let _ = o; // opis pójdzie do osobnej kolumny w v0.8 (na razie pomijamy)
             }
         }
         if let Some(t) = telefon {
@@ -191,6 +190,7 @@ impl Ontology {
 
     /// Rejestruj funkcje SQL (fold_search: ascii-fold + lower dla wyszukiwania
     /// odpornego na polskie znaki — "krakow" znajdzie "Kraków").
+    /// `fold` zwraca foldowany tekst (do LIKE/porównań).
     pub fn register_sql_functions(&self) {
         use rusqlite::functions::FunctionFlags;
         self.conn
@@ -208,6 +208,17 @@ impl Ontology {
                 },
             )
             .ok(); // idempotentne; kolizja = trudno, LIKE nadal działa
+        self.conn
+            .create_scalar_function(
+                "fold",
+                1,
+                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+                |ctx| {
+                    let a: Option<String> = ctx.get(0).unwrap_or(None);
+                    Ok(fold_search(&a.unwrap_or_default()))
+                },
+            )
+            .ok();
     }
 
     /// Otwórz (lub utwórz) bazę ontologii i zasiguruj schemat.
@@ -215,9 +226,14 @@ impl Ontology {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
-        // migracje lekkie (idempotentne): starsze bazy nie maja mx_provider
+        // migracje lekkie (idempotentne): starsze bazy nie maja mx_provider/opis
         let _ = conn.execute_batch("ALTER TABLE domena ADD COLUMN mx_provider TEXT DEFAULT '';");
-        Ok(Self { conn })
+        let _ = conn.execute_batch("ALTER TABLE podmiot ADD COLUMN opis TEXT DEFAULT '';");
+        let o = Self { conn };
+        // funkcje dostępne dla WSZYSTKICH wywołań (CLI, API, TUI) — bez tego
+        // zapytania NL/dQuery z fold_search kończyły się błędem SQL.
+        o.register_sql_functions();
+        Ok(o)
     }
 
     pub fn open_memory() -> SqlResult<Self> {
@@ -493,7 +509,10 @@ pub struct NewInterakcja {
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16000;
 
 CREATE TABLE IF NOT EXISTS podmiot (
   id INTEGER PRIMARY KEY,
@@ -573,6 +592,18 @@ CREATE TABLE IF NOT EXISTS wskaznik (
   UNIQUE(typ, wartosc, domena_id)
 );
 CREATE INDEX IF NOT EXISTS idx_wskaznik_val ON wskaznik(typ, wartosc);
+
+-- Indeksy pod dashboard TUI i zapytania decyzyjne (join po podmiot_id,
+-- sort po score/ts, kolejka recon).
+CREATE INDEX IF NOT EXISTS idx_podmiot_tier ON podmiot(tier_score DESC);
+CREATE INDEX IF NOT EXISTS idx_domena_podmiot ON domena(podmiot_id);
+CREATE INDEX IF NOT EXISTS idx_osoba_podmiot ON osoba(podmiot_id);
+CREATE INDEX IF NOT EXISTS idx_interakcja_podmiot ON interakcja(podmiot_id);
+CREATE INDEX IF NOT EXISTS idx_interakcja_ts ON interakcja(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_przetarg_score ON przetarg(match_score DESC);
+CREATE INDEX IF NOT EXISTS idx_przetarg_deadline ON przetarg(deadline);
+CREATE INDEX IF NOT EXISTS idx_audyt_ts ON audyt(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_wskaznik_domena ON wskaznik(domena_id);
 "#;
 
 fn now_secs() -> i64 {

@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 76 testów jednostkowych, parser DNS testowany na
+1. **Code over claims** — 88 testów jednostkowych, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -50,13 +50,53 @@ SCRYER_DNS=9.9.9.9 SCRYER_DNS_WORKERS=16 scryer-core briefs seed/leads-demo.json
 # wersja silnika:
 scryer-core version
 
-# konsola + API (domyślnie 127.0.0.1):
+# import danych do lokalnej ontologii (SQLite):
+scryer-core import seed/leads-demo.json
+scryer-core score-db
+
+# terminalowy dashboard (TUI) na lokalnej bazie:
+scryer-core tui
+
+# podgląd jednej klatki jako tekst (bez terminala, np. w CI):
+scryer-core tui --dump --view pulpit --size 136x44
+
+# wyszukiwanie globalne (podmioty, domeny, osoby, przetargi, interakcje;
+# bez polskich znaków — "paczkow" znajdzie "Paczków"):
+scryer-core search paczkow
+
+# dQuery: każdy obiekt + pełnotekstowy filtr szukaj= (cudzysłów = fraza ze spacją):
+scryer-core ask 'podmioty[tier=HOT] domeny[dmarc=brak] limit 20'
+scryer-core ask 'osoby[szukaj=zwik] podmioty[sektor=wodociagi]'
+scryer-core ask 'podmioty[szukaj="zwik police"] limit 10'
+
+# opcjonalne API HTTP (domyślnie 127.0.0.1:8787; dashboard jest w TUI):
 SCRYER_DB=seed/scryer.db scryer-core serve
+# GET /api/search?q=paczkow — wyniki pogrupowane po obiektach
 
 # auth na API — OBOWIĄZKOWE przy wystawianiu poza localhost (SCRYER_HOST=0.0.0.0):
 SCRYER_TOKEN="$(openssl rand -hex 32)" SCRYER_DB=seed/scryer.db scryer-core serve
-# konsola zapyta o token przy pierwszym 401; API: Authorization: Bearer <token>
+# API: Authorization: Bearer <token>
 ```
+
+## Dashboard TUI (terminal)
+
+Aby obejrzeć dane bez przeglądarki, uruchom `scryer-core tui` — czyta wyłącznie
+lokalny plik SQLite (`SCRYER_DB`, domyślnie `~/.local/share/scryer/session.db`).
+
+- **Pulpit** — KPI (podmioty, ekspozycja DMARC, maile, przetargi), rozkład
+tierów, sektory, podatność HOT bez DMARC, top leady i oś zdarzeń.
+- **Podmioty / Domeny / Przetargi / Interakcje** — listy z wyszukiwaniem (`/`),
+filtrami (`t`, `d`, `f`), sortowaniem (`s`) i panelem szczegółów (`Enter`).
+- **Graf** — mosty grafu i huby wspólnej infrastruktury (MX/NS/IP).
+- **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`).
+
+Klawisze: `1`–`7` lub `Tab` — widoki, `↑↓`/`j k` — wybór, `Enter` — szczegóły,
+`/` — szukaj, `t`/`d`/`f`/`s` — filtry/sort, `c` — czyść, `:` — dQuery,
+`r` — odśwież, `?` — pomoc, `q` lub `Ctrl+C` — wyjście.
+
+Baza ma indeksy pod zapytania i dashboard (`podmiot_id`, `tier_score`, `ts`,
+`match_score`, `deadline`) oraz `PRAGMA synchronous=NORMAL`, `temp_store=MEMORY`
+i cache 16 MB — listy i graf ładują się jednym przejściem po lokalnym pliku.
 
 ## Scoring (przezroczysty, audit-ready)
 
@@ -97,6 +137,11 @@ src/
 ├── enrich.rs   — pasywne wzbogacanie (alias na store::audit_all)
 ├── export.rs   — DnsAudit, briefy markdown, snapshot JSON
 ├── store.rs    — audit_domain/audit_all, trwałość JSON
+├── ontology.rs — ontologia SQLite (schemat, indeksy, migracje, recon)
+├── query.rs    — dQuery: język zapytań decyzyjnych + wyszukiwanie globalne
+├── graphx.rs   — analityka grafu (mosty, komponenty, huby infrastruktury)
+├── tui.rs      — terminalowy dashboard (Canvas → ANSI, crossterm)
+├── server.rs   — API HTTP (axum) na lokalnej bazie
 └── report.rs   — raport konsolowy
 ```
 
@@ -111,11 +156,12 @@ najkrótsze ścieżki, wspólni sąsiedzi.
 "Ci dwi grają z tym samym dostawcą" — widoczne od razu, bez żadnego LLM.
 
 ```
-scryer-core serve   # konsola: zakładka Graf (⚠ mosty) + Timeline
+scryer-core tui   # widok Graf: mosty (⚠) + huby infrastruktury; Pulpit: oś zdarzeń
 GET /api/graph/stats     # skala, spójność, kruchość, liczba hubów
 GET /api/graph/bridges   # krawędzie krytyczne
 GET /api/graph/path?from=p:1&to=d:7
 GET /api/timeline?limit=300   # interakcje + audyt jednym strumieniem
+GET /api/search?q=fraza&limit=20   # pełnotekstowo: podmioty/domeny/osoby/przetargi/interakcje
 ```
 
 ## Mapa drogowa
@@ -125,6 +171,7 @@ GET /api/timeline?limit=300   # interakcje + audyt jednym strumieniem
 - [x] Graf powiązań (org↔domena↔osoba + wspólne MX/NS/IP) + timeline
 - [x] v0.2: wyjaśnialny scoring, CSV/JSON audit-ready, równoległy DNS-audit,
       higiena/ryzyko domeny, `/api/health` i `/api/version`
+- [x] Dashboard TUI na lokalnej bazie (zastąpił konsolę HTML) + indeksy SQLite
 - [ ] Konektory BZP/BIP (harmonogram: po domknięciu kampanii E1)
 - [ ] Integracja z Talusem (zdarzenia jako sygnały do scoringu)
 

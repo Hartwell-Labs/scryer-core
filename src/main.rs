@@ -7,7 +7,7 @@
 //!   demo                               — generuje seed demo i odpala score (dla leniwych)
 
 use scryer_core::model::Lead;
-use scryer_core::{bzp, export, intel, ontology, query, score, send, server, store, viz};
+use scryer_core::{bzp, export, intel, ontology, query, score, send, server, store, tui, viz};
 use std::path::Path;
 
 fn main() {
@@ -23,7 +23,9 @@ fn main() {
         Some("tenders") if args.len() >= 3 => cmd_tenders(&args[2]),
         Some("import") if args.len() >= 3 => cmd_import(&args[2..]),
         Some("ask") if args.len() >= 3 => cmd_ask(&args[2]),
+        Some("search") if args.len() >= 3 => cmd_search(&args[2..].join(" ")),
         Some("viz") => cmd_viz(),
+        Some("tui") => cmd_tui(&args[2..]),
         Some("serve") => cmd_serve(),
         Some("discover") if args.len() >= 3 => cmd_discover(&args[2]),
         Some("score-db") => cmd_score_db(),
@@ -40,9 +42,11 @@ fn main() {
             eprintln!("  scryer-core report                            (statystyki kampanii z outbox.jsonl)");
             eprintln!("  scryer-core tenders <bzp.json>                (scoring przetargow BZP pod Talus; SCRYER_OUT=csv)");
             eprintln!("  scryer-core import <seeds...>               (migracja seedów/outboxu do ontologii; SCRYER_DB=scryer.db)");
-            eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: hot-nodmarc | bez-kontaktu-30d | stats)");
+            eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
+            eprintln!("  scryer-core search <fraza>                   (wyszukiwanie globalne: podmioty, domeny, osoby, przetargi, interakcje; SCRYER_LIMIT=20)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
-            eprintln!("  scryer-core serve                            (zywa konsola + API; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
+            eprintln!("  scryer-core tui [--dump] [--view <nazwa>] [--size WxH]  (terminalowy dashboard na lokalnej DB)");
+            eprintln!("  scryer-core serve                            (API HTTP; dashboard: scryer-core tui; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
             eprintln!("  scryer-core discover <domena|email|fraza>    (OSINT: DNS+RDAP+crt.sh+WWW+search → ontologia; SCRYER_DNS, SCRYER_SEARCH_KEY)");
             eprintln!("  scryer-core score-db                         (backfill tier_score do ontologii; SCRYER_DB)");
             eprintln!("  scryer-core recon-db                         (bulk DNS recon wszystkich domen; SCRYER_DB, SCRYER_RECON_LIMIT)");
@@ -246,34 +250,40 @@ fn cmd_import(paths: &[String]) {
 
 fn cmd_ask(q: &str) {
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
-    if q != "hot-nodmarc" && q != "bez-kontaktu-30d" && q != "stats" {
+    // Składnia dQuery ([...], ! / -) idzie wprost do parsera zapytań — inaczej
+    // NL-plan łapie np. "limit 5" jako filtr populacji.
+    let is_dquery =
+        q.contains('[') || q.starts_with('!') || q.starts_with('-') || q.starts_with("limit ");
+    if is_dquery || (q != "hot-nodmarc" && q != "bez-kontaktu-30d" && q != "stats") {
         // spróbuj NL (intel); jak zrozumie — wykona; jak nie — dQuery
-        let plan = intel::plan(q);
-        if !plan.preds.is_empty() || plan.target == intel::Target::External {
-            println!("AI: {}", plan.said);
-            match intel::execute(&o, &plan) {
-                Ok(out) => {
-                    if out["mode"] == "external" {
-                        let eq = out["q"].as_str().unwrap_or("");
-                        let nq = scryer_core::discovery::normalize(eq);
-                        let rep = scryer_core::discovery::discover(&nq);
-                        let dom = rep["domain"].as_str().unwrap_or("");
-                        if !dom.is_empty() {
-                            persist_report(&o, &rep);
-                        }
-                        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
-                    } else {
-                        println!("wyników: {}", out["count"]);
-                        if let Some(items) = out["items"].as_array() {
-                            for it in items.iter().take(30) {
-                                println!("  {}", item_line(it));
+        if !is_dquery {
+            let plan = intel::plan(q);
+            if !plan.preds.is_empty() || plan.target == intel::Target::External {
+                println!("AI: {}", plan.said);
+                match intel::execute(&o, &plan) {
+                    Ok(out) => {
+                        if out["mode"] == "external" {
+                            let eq = out["q"].as_str().unwrap_or("");
+                            let nq = scryer_core::discovery::normalize(eq);
+                            let rep = scryer_core::discovery::discover(&nq);
+                            let dom = rep["domain"].as_str().unwrap_or("");
+                            if !dom.is_empty() {
+                                persist_report(&o, &rep);
+                            }
+                            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                        } else {
+                            println!("wyników: {}", out["count"]);
+                            if let Some(items) = out["items"].as_array() {
+                                for it in items.iter().take(30) {
+                                    println!("  {}", item_line(it));
+                                }
                             }
                         }
                     }
+                    Err(e) => eprintln!("błąd: {e}"),
                 }
-                Err(e) => eprintln!("błąd: {e}"),
+                return;
             }
-            return;
         }
         match query::parse(q) {
             Ok(parsed) => {
@@ -313,6 +323,33 @@ fn cmd_ask(q: &str) {
                 "nieznane zapytanie: {other}. Dostępne: hot-nodmarc | bez-kontaktu-30d | stats"
             );
             std::process::exit(2);
+        }
+    }
+}
+
+/// Wyszukiwanie globalne po wszystkich obiektach ontologii (z polskimi znakami).
+fn cmd_search(phrase: &str) {
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let limit: usize = std::env::var("SCRYER_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
+        .min(500);
+    match query::search_all(&o, phrase, limit) {
+        Ok(sections) => {
+            let mut total = 0usize;
+            for (obj, rows) in sections {
+                println!("{obj} ({}):", rows.len());
+                for r in &rows {
+                    println!("  {r}");
+                }
+                total += rows.len();
+            }
+            println!("łącznie: {total}");
+        }
+        Err(e) => {
+            eprintln!("błąd wyszukiwania: {e}");
+            std::process::exit(1);
         }
     }
 }
@@ -389,6 +426,45 @@ fn cmd_discover(q: &str) {
     }
 
     println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+}
+
+fn cmd_tui(args: &[String]) {
+    let mut view = "pulpit".to_string();
+    let mut size = "120x40".to_string();
+    let mut dump = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dump" => dump = true,
+            "--view" if i + 1 < args.len() => {
+                view = args[i + 1].clone();
+                i += 1;
+            }
+            "--size" if i + 1 < args.len() => {
+                size = args[i + 1].clone();
+                i += 1;
+            }
+            other => {
+                eprintln!("tui: nieznany argument: {other}");
+                eprintln!("użycie: scryer-core tui [--dump] [--view pulpit|podmioty|domeny|przetargi|interakcje|graf|zapytanie] [--size WxH]");
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    let db = db_path();
+    if dump {
+        match tui::dump(&db, &view, &size) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("tui: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else if let Err(e) = tui::run(&db) {
+        eprintln!("tui: {e}");
+        std::process::exit(1);
+    }
 }
 
 fn cmd_serve() {

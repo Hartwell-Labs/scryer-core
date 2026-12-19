@@ -17,7 +17,7 @@ Include reproduction steps, affected version/build, and impact assessment.
 
 In scope:
 - The `scryer-core` engine, its embedded DNS mini-client (`dnsmini`), scoring
-  and enrichment pipeline, and the local web console (`serve`).
+  and enrichment pipeline, the terminal dashboard (`tui`), and the local HTTP API (`serve`).
 - The optional bearer-token auth (`SCRYER_TOKEN`) — bypass, timing, or
   token-leakage issues are treated as high severity.
 

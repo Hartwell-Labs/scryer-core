@@ -22,6 +22,7 @@ pub mod score;
 pub mod send;
 pub mod server;
 pub mod store;
+pub mod tui;
 pub mod viz;
 
 pub use model::{Hook, Lead, Sector};

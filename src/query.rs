@@ -1,22 +1,30 @@
 //! query — v0.7: mini-język zapytań decyzyjnych po ontologii.
 //!
 //! Gramatyka (deterministyczna, bez LLM; audit-ready):
-//!   <obiekt>[filtr1,filtr2...] [!<obiekt2>[...]] [limit N]
-//! Obiekty: podmioty | domeny | przetargi | interakcje
+//!   <obiekt>[filtr1,filtr2...] [<obiekt2>[...]] [!<obiekt2>[...]] [limit N]
+//! Obiekty: podmioty | domeny | osoby | przetargi | interakcje
 //! Filtry:  klucz=wartość | klucz>liczba | klucz<liczba | klucz~fragment
-//! Negacja: !interakcje[email_sent]  = "bez żadnej takiej interakcji"
+//!          klucz>=liczba | klucz<=liczba | wildcard: cpv=72*
+//!          szukaj=fraza — pełnotekstowo po wszystkich polach obiektu
+//!          (bez polskich znaków: "krakow" znajdzie "Kraków")
+//!          podmioty: tier=HOT|WARM|COLD ; domeny: dmarc=brak, spf=brak
+//!          interakcje: since=30d (od N dni wstecz)
+//! Kolejne człony zawężają (AND) pierwszy: pozytywny = "ma powiązany obiekt",
+//! negacja (! lub -) = "bez żadnego takiego obiektu".
 //!
 //! Przykłady:
-//!   podmioty[sektor=water,pop>100000] !interakcje[email_sent]
+//!   podmioty[sektor=water,pop>100000] !interakcje[email_sent,since=30d]
 //!   podmioty[tier=HOT] domeny[dmarc=brak] limit 30
-//!   przetargi[cpv~72,status=nowy]
+//!   przetargi[cpv=72*,status=nowy]
+//!   osoby[szukaj=zwik] podmioty[sektor=wodociagi]
 
 use crate::ontology::Ontology;
 
 #[derive(Debug, PartialEq)]
 pub struct Filter {
     pub key: String,
-    pub op: char, // '=', '>', '<', '~'
+    pub op: char,        // '=', '>', '<', '~'
+    pub inclusive: bool, // >= / <=
     pub val: String,
 }
 
@@ -44,12 +52,14 @@ pub fn parse(q: &str) -> Result<Query, String> {
     }
 
     let mut terms = Vec::new();
-    for raw in body.split_whitespace() {
-        let (negated, raw) = if let Some(r) = raw.strip_prefix('!') {
-            (true, r)
-        } else {
-            (false, raw)
-        };
+    for token in split_terms(body)? {
+        let raw = token.as_str();
+        let (negated, raw) =
+            if let Some(r) = raw.strip_prefix('!').or_else(|| raw.strip_prefix('-')) {
+                (true, r)
+            } else {
+                (false, raw)
+            };
         let (obj, filters_str) = match raw.split_once('[') {
             Some((o, rest)) => {
                 let f = rest
@@ -62,31 +72,37 @@ pub fn parse(q: &str) -> Result<Query, String> {
         let mut filters = Vec::new();
         if !filters_str.is_empty() {
             for f in filters_str.split(',') {
-                let (key, op, val) = if let Some((k, v)) = f.split_once(">=") {
-                    (k, '>', v)
+                let (key, op, inclusive, val) = if let Some((k, v)) = f.split_once(">=") {
+                    (k, '>', true, v)
                 } else if let Some((k, v)) = f.split_once("<=") {
-                    (k, '<', v)
+                    (k, '<', true, v)
                 } else if let Some((k, v)) = f.split_once('~') {
-                    (k, '~', v)
+                    (k, '~', false, v)
                 } else if let Some((k, v)) = f.split_once('=') {
-                    (k, '=', v)
+                    (k, '=', false, v)
                 } else if let Some((k, v)) = f.split_once('>') {
-                    (k, '>', v)
+                    (k, '>', false, v)
                 } else if let Some((k, v)) = f.split_once('<') {
-                    (k, '<', v)
+                    (k, '<', false, v)
                 } else {
                     // filtr bez operatora: "email_sent" == typ=email_sent (skrót)
+                    let val = unquote(f);
+                    if val.is_empty() || val.chars().any(char::is_whitespace) {
+                        return Err(format!("brak operatora w filtrze: {}", f.trim()));
+                    }
                     filters.push(Filter {
                         key: "typ".into(),
                         op: '=',
-                        val: f.trim().to_string(),
+                        inclusive: false,
+                        val,
                     });
                     continue;
                 };
                 filters.push(Filter {
                     key: key.trim().to_lowercase(),
                     op,
-                    val: val.trim().to_string(),
+                    inclusive,
+                    val: unquote(val),
                 });
             }
         }
@@ -102,6 +118,53 @@ pub fn parse(q: &str) -> Result<Query, String> {
     Ok(Query { terms, limit })
 }
 
+/// Podziel zapytanie na człony: spacje wewnątrz `[...]` i cudzysłowów nie
+/// rozdzielają ("podmioty[nazwa~\"zwik police\"]" = jeden człon).
+fn split_terms(body: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut depth = 0i32;
+    for c in body.chars() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                cur.push(c);
+            }
+            '[' if !in_quotes => {
+                depth += 1;
+                cur.push(c);
+            }
+            ']' if !in_quotes => {
+                depth -= 1;
+                cur.push(c);
+            }
+            c if c.is_whitespace() && !in_quotes && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if in_quotes {
+        return Err("brak zamykającego cudzysłowu".into());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+fn unquote(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
 /// Mapowanie filtrów na warunki SQL per obiekt (biała lista kolumn!).
 fn where_for(
     object: &str,
@@ -110,39 +173,216 @@ fn where_for(
 ) -> Result<(String, Vec<String>), String> {
     let mut conds: Vec<String> = Vec::new();
     let mut vals: Vec<String> = Vec::new();
-    for (i, f) in filters.iter().enumerate() {
-        let p = format!("?{}", i + 1 + offset);
-        let (col, sql_op) = match (object, f.key.as_str(), f.op) {
-            ("podmioty", "sektor", '=') => ("p.sektor", "="),
-            ("podmioty", "sektor", '~') => ("p.sektor", "LIKE"),
-            ("podmioty", "wojewodztwo", '=') => ("p.wojewodztwo", "="),
-            ("podmioty", "wojewodztwo", '~') => ("p.wojewodztwo", "LIKE"),
-            ("podmioty", "miasto", '~') => ("p.miasto", "LIKE"),
-            ("podmioty", "nazwa", '~') => ("p.nazwa", "LIKE"),
-            ("podmioty", "pop", '>') | ("podmioty", "pop", '<') | ("podmioty", "pop", '=') => (
-                "p.pop",
-                match f.op {
-                    '>' => ">",
-                    '<' => "<",
-                    _ => "=",
-                },
-            ),
-            ("podmioty", "ksc", '=') => ("p.ksc_status", "="),
-            ("przetargi", "status", '=') => ("t.status", "="),
-            ("przetargi", "cpv", '~') => ("t.cpv", "LIKE"),
-            ("interakcje", "typ", '=') => ("i.typ", "="),
-            ("interakcje", "wynik", '=') => ("i.wynik", "="),
+    for f in filters.iter() {
+        let p = format!("?{}", vals.len() + 1 + offset);
+        // Pełnotekstowe wyszukiwanie w całym obiekcie (fold: bez diakrytyków).
+        if f.key == "szukaj" && matches!(f.op, '=' | '~') {
+            let cond = match object {
+                "podmioty" => format!(
+                    "(fold_search(p.nazwa,{p}) OR fold_search(COALESCE(p.miasto,''),{p}) \
+                     OR fold_search(COALESCE(p.wojewodztwo,''),{p}) \
+                     OR fold_search(COALESCE(p.nip,''),{p}) \
+                     OR fold_search(COALESCE(p.sektor,''),{p}) \
+                     OR fold_search(COALESCE(p.opis,''),{p}) \
+                     OR EXISTS (SELECT 1 FROM osoba o WHERE o.podmiot_id=p.id \
+                           AND (fold_search(o.email,{p}) OR fold_search(COALESCE(o.rola,''),{p}) \
+                                OR fold_search(COALESCE(o.telefon,''),{p}))) \
+                     OR EXISTS (SELECT 1 FROM domena d WHERE d.podmiot_id=p.id \
+                           AND (fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
+                                OR fold_search(COALESCE(d.spf,''),{p}))))"
+                ),
+                "domeny" => format!(
+                    "(fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
+                     OR fold_search(COALESCE(d.spf,''),{p}) \
+                     OR EXISTS (SELECT 1 FROM podmiot p2 WHERE p2.id=d.podmiot_id \
+                           AND (fold_search(p2.nazwa,{p}) OR fold_search(COALESCE(p2.miasto,''),{p}))))"
+                ),
+                "osoby" => format!(
+                    "(fold_search(o.email,{p}) OR fold_search(COALESCE(o.rola,''),{p}) \
+                     OR fold_search(COALESCE(o.telefon,''),{p}) OR fold_search(p.nazwa,{p}))"
+                ),
+                "przetargi" => format!(
+                    "(fold_search(t.tytul,{p}) OR fold_search(COALESCE(t.org,''),{p}) \
+                     OR fold_search(COALESCE(t.cpv,''),{p}) \
+                     OR fold_search(COALESCE(t.url,''),{p}))"
+                ),
+                "interakcje" => format!(
+                    "(fold_search(COALESCE(i.email,''),{p}) OR fold_search(COALESCE(i.temat,''),{p}) \
+                     OR fold_search(COALESCE(i.typ,''),{p}) OR fold_search(COALESCE(i.wynik,''),{p}) \
+                     OR fold_search(COALESCE(i.ref_id,''),{p}))"
+                ),
+                other => return Err(format!("nieznany obiekt: {other}")),
+            };
+            conds.push(cond);
+            vals.push(f.val.clone());
+            continue;
+        }
+        // Warunki specjalne (bez parametryzacji / z logiką złożoną).
+        match (object, f.key.as_str(), f.op) {
+            ("interakcje", "since", '=') => {
+                let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let days: i64 = digits
+                    .parse()
+                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                conds.push(format!("i.ts >= unixepoch() - {}", days * 86400));
+                continue;
+            }
+            ("podmioty", "tier", '=') => {
+                let cond = match f.val.to_ascii_uppercase().as_str() {
+                    "HOT" => "p.tier_score >= 15",
+                    "WARM" => "(p.tier_score >= 10 AND p.tier_score < 15)",
+                    "COLD" => "p.tier_score < 10",
+                    _ => return Err(format!("zły tier: {} (HOT|WARM|COLD)", f.val)),
+                };
+                conds.push(cond.into());
+                continue;
+            }
+            ("domeny", "dmarc" | "spf", '=')
+                if matches!(f.val.to_lowercase().as_str(), "brak" | "none" | "") =>
+            {
+                let col = if f.key == "dmarc" { "d.dmarc" } else { "d.spf" };
+                conds.push(format!("({col} IS NULL OR {col} = '')"));
+                continue;
+            }
+            _ => {}
+        }
+        let (col, sql_op, text) = match (object, f.key.as_str(), f.op) {
+            ("podmioty", "sektor", '=' | '~') => ("p.sektor", op_sql(f), true),
+            ("podmioty", "wojewodztwo", '=' | '~') => ("p.wojewodztwo", op_sql(f), true),
+            ("podmioty", "miasto", '=' | '~') => ("p.miasto", op_sql(f), true),
+            ("podmioty", "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
+            ("podmioty", "nip", '=') => ("p.nip", "=", true),
+            ("podmioty", "opis", '=' | '~') => ("p.opis", op_sql(f), true),
+            ("podmioty", "pop", '=' | '>' | '<') => ("p.pop", num_sql(f), false),
+            ("podmioty", "ksc", '=') => ("p.ksc_status", "=", true),
+            ("domeny", "nazwa", '=' | '~') => ("d.nazwa", op_sql(f), true),
+            ("domeny", "dmarc", '=' | '~') => ("d.dmarc", op_sql(f), true),
+            ("domeny", "spf", '=' | '~') => ("d.spf", op_sql(f), true),
+            ("domeny", "mx", '=' | '>') => ("d.mx", num_sql(f), false),
+            ("domeny", "podmiot" | "org", '=' | '~') => ("p.nazwa", op_sql(f), true),
+            ("osoby", "email", '=' | '~') => ("o.email", op_sql(f), true),
+            ("osoby", "rola", '=' | '~') => ("o.rola", op_sql(f), true),
+            ("osoby", "telefon", '=' | '~') => ("o.telefon", op_sql(f), true),
+            ("osoby", "podmiot" | "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
+            ("przetargi", "status", '=') => ("t.status", "=", true),
+            ("przetargi", "cpv", '=' | '~') => ("t.cpv", op_sql(f), true),
+            ("przetargi", "org", '=' | '~') => ("t.org", op_sql(f), true),
+            ("przetargi", "tytul", '=' | '~') => ("t.tytul", op_sql(f), true),
+            ("przetargi", "match", '=' | '>' | '<') => ("t.match_score", num_sql(f), false),
+            ("interakcje", "typ", '=') => ("i.typ", "=", true),
+            ("interakcje", "wynik", '=') => ("i.wynik", "=", true),
+            ("interakcje", "kierunek", '=') => ("i.kierunek", "=", true),
+            ("interakcje", "email", '=' | '~') => ("i.email", op_sql(f), true),
+            ("interakcje", "temat", '=' | '~') => ("i.temat", op_sql(f), true),
             _ => return Err(format!("nieznany filtr {}{} dla {}", f.key, f.op, object)),
         };
-        let v = if sql_op == "LIKE" {
-            format!("%{}%", f.val)
+        if text {
+            // fold: wyszukiwanie odporne na wielkość liter i polskie znaki
+            let folded = crate::ontology::fold_str(&f.val);
+            if f.op == '~' {
+                conds.push(format!("fold({col}) LIKE {p}"));
+                vals.push(format!("%{}%", folded));
+            } else if sql_op == "=" && folded.contains('*') {
+                // wildcard: cpv=72* → prefiks LIKE '72%'
+                conds.push(format!("fold({col}) LIKE {p}"));
+                vals.push(folded.replace('*', "%"));
+            } else {
+                conds.push(format!("fold({col}) = {p}"));
+                vals.push(folded);
+            }
         } else {
-            f.val.clone()
-        };
-        conds.push(format!("{col} {sql_op} {p}"));
-        vals.push(v);
+            conds.push(format!("{col} {sql_op} {p}"));
+            vals.push(f.val.clone());
+        }
     }
     Ok((conds.join(" AND "), vals))
+}
+
+fn op_sql(f: &Filter) -> &'static str {
+    if f.op == '~' {
+        "LIKE"
+    } else {
+        "="
+    }
+}
+
+fn num_sql(f: &Filter) -> &'static str {
+    match (f.op, f.inclusive) {
+        ('>', true) => ">=",
+        ('<', true) => "<=",
+        ('>', false) => ">",
+        ('<', false) => "<",
+        _ => "=",
+    }
+}
+
+/// Warunek istnienia powiązanego obiektu (pierwszy człon → kolejny).
+/// `{W}` podstawiane jest warunkami filtra obiektu potomnego.
+fn link_exists(main: &str, term: &str) -> Result<&'static str, String> {
+    let s = match (main, term) {
+        ("podmioty", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i WHERE i.podmiot_id = p.id AND ({W}))"
+        }
+        ("podmioty", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d WHERE d.podmiot_id = p.id AND ({W}))"
+        }
+        ("podmioty", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o WHERE o.podmiot_id = p.id AND ({W}))"
+        }
+        ("domeny", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o WHERE o.podmiot_id = d.podmiot_id AND ({W}))"
+        }
+        ("przetargi", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o JOIN podmiot p ON p.id = o.podmiot_id WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("interakcje", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o JOIN podmiot p ON p.id = o.podmiot_id WHERE o.podmiot_id = i.podmiot_id AND ({W}))"
+        }
+        ("osoby", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.id = o.podmiot_id AND ({W}))"
+        }
+        ("osoby", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE d.podmiot_id = o.podmiot_id AND ({W}))"
+        }
+        ("osoby", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = o.podmiot_id AND ({W}))"
+        }
+        ("osoby", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i WHERE i.podmiot_id = o.podmiot_id AND ({W}))"
+        }
+        ("podmioty", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t WHERE t.org = p.nazwa AND ({W}))"
+        }
+        ("domeny", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.id = d.podmiot_id AND ({W}))"
+        }
+        ("domeny", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i WHERE i.podmiot_id = d.podmiot_id AND ({W}))"
+        }
+        ("interakcje", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE d.podmiot_id = i.podmiot_id AND ({W}))"
+        }
+        ("domeny", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = d.podmiot_id AND ({W}))"
+        }
+        ("przetargi", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("przetargi", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("przetargi", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i JOIN podmiot p ON p.id = i.podmiot_id WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("interakcje", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.id = i.podmiot_id AND ({W}))"
+        }
+        ("interakcje", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = i.podmiot_id AND ({W}))"
+        }
+        _ => return Err(format!("nieznany obiekt: {term}")),
+    };
+    Ok(s)
 }
 
 /// Wykonaj zapytanie; zwraca wiersze jako stringi gotowe do wydruku.
@@ -151,50 +391,66 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
     if first.negated {
         return Err("pierwszy człon nie może być negacją".into());
     }
-    let (mut sql, mut vals) = match first.object.as_str() {
-        "podmioty" => {
-            let (w, v) = where_for("podmioty", &first.filters, 0)?;
-            (
-                format!("SELECT p.nazwa, p.sektor, p.miasto, p.pop FROM podmiot p WHERE {w}"),
-                v,
-            )
-        }
-        "przetargi" => {
-            let (w, v) = where_for("przetargi", &first.filters, 0)?;
-            (
-                format!(
-                    "SELECT t.tytul, t.org, t.deadline, t.match_score FROM przetarg t WHERE {w}"
-                ),
-                v,
-            )
-        }
-        "interakcje" => {
-            let (w, v) = where_for("interakcje", &first.filters, 0)?;
-            (
-                format!("SELECT i.ts, i.typ, i.email, i.temat FROM interakcja i WHERE {w}"),
-                v,
-            )
-        }
+    let main = first.object.as_str();
+    let (w0, mut vals) = where_for(main, &first.filters, 0)?;
+    let w = if w0.is_empty() { "1=1".to_string() } else { w0 };
+    let mut sql = match main {
+        "podmioty" => format!(
+            "SELECT p.nazwa, COALESCE(p.sektor,''), COALESCE(p.miasto,''), COALESCE(p.pop,0), \
+             COALESCE(p.tier_score,0), COALESCE(p.nip,'') \
+             FROM podmiot p WHERE {w}"
+        ),
+        "domeny" => format!(
+            "SELECT d.nazwa, CASE WHEN d.mx THEN 'mx' ELSE 'brak-mx' END, \
+             COALESCE(d.dmarc,''), COALESCE(d.spf,'') \
+             FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE {w}"
+        ),
+        "osoby" => format!(
+            "SELECT o.email, COALESCE(o.rola,''), COALESCE(o.telefon,''), p.nazwa \
+             FROM osoba o JOIN podmiot p ON p.id = o.podmiot_id WHERE {w}"
+        ),
+        "przetargi" => format!(
+            "SELECT t.tytul, COALESCE(t.org,''), COALESCE(t.deadline,''), COALESCE(t.match_score,0), \
+             COALESCE(t.cpv,''), COALESCE(t.status,'') \
+             FROM przetarg t WHERE {w}"
+        ),
+        "interakcje" => format!(
+            "SELECT i.ts, i.typ, COALESCE(i.email,''), COALESCE(i.temat,''), \
+             COALESCE(i.wynik,''), COALESCE(i.ref_id,'') \
+             FROM interakcja i WHERE {w}"
+        ),
         other => return Err(format!("nieznany obiekt: {other}")),
     };
 
-    // negacje: EXCLUDE podmioty które mają jakąkolwiek interakcję pasującą
+    // Kolejne człony: pozytywny = ma powiązany obiekt, negacja = bez takiego obiektu.
     for term in &q.terms[1..] {
-        if !term.negated {
-            return Err("na razie tylko negacje po pierwszym członie (!...)".into());
-        }
-        if term.object == "interakcje" {
-            let (w, v) = where_for("interakcje", &term.filters, vals.len())?;
-            sql.push_str(&format!(
-                " AND p.id NOT IN (
-                   SELECT COALESCE(i.podmiot_id, -1) FROM interakcja i WHERE {w}
-                 )"
-            ));
-            vals.extend(v);
+        let (tw0, tv) = where_for(&term.object, &term.filters, vals.len())?;
+        let tw = if tw0.is_empty() {
+            "1=1".to_string()
         } else {
-            return Err(format!("negacja {} jeszcze nieobsługiwana", term.object));
+            tw0
+        };
+        let cond = if term.object == main {
+            format!("({tw})")
+        } else {
+            link_exists(main, &term.object)?.replace("{W}", &tw)
+        };
+        if term.negated {
+            sql.push_str(&format!(" AND NOT ({cond})"));
+        } else {
+            sql.push_str(&format!(" AND ({cond})"));
         }
+        vals.extend(tv);
     }
+    let order = match main {
+        "podmioty" => " ORDER BY COALESCE(p.tier_score,0) DESC, p.nazwa",
+        "domeny" => " ORDER BY d.nazwa",
+        "osoby" => " ORDER BY p.nazwa, o.email",
+        "przetargi" => " ORDER BY COALESCE(t.match_score,0) DESC, t.deadline, t.tytul",
+        "interakcje" => " ORDER BY i.ts DESC",
+        _ => "",
+    };
+    sql.push_str(order);
     sql.push_str(&format!(" LIMIT {}", q.limit));
 
     let conn = o.conn();
@@ -223,6 +479,35 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
         .map_err(|e| format!("SQL: {e}"))?;
     rows.collect::<rusqlite::Result<Vec<String>>>()
         .map_err(|e| e.to_string())
+}
+
+/// Wyszukiwanie globalne: fraza we wszystkich obiektach ontologii.
+/// Zwraca sekcje (nazwa obiektu, wiersze) w stałej kolejności.
+pub fn search_all(
+    o: &Ontology,
+    phrase: &str,
+    limit: usize,
+) -> Result<Vec<(&'static str, Vec<String>)>, String> {
+    let objects = ["podmioty", "domeny", "osoby", "przetargi", "interakcje"];
+    let mut out = Vec::with_capacity(objects.len());
+    for obj in objects {
+        let q = Query {
+            terms: vec![Term {
+                negated: false,
+                object: obj.to_string(),
+                filters: vec![Filter {
+                    key: "szukaj".into(),
+                    op: '~',
+                    inclusive: false,
+                    val: phrase.trim().to_string(),
+                }],
+            }],
+            limit: limit.max(1),
+        };
+        let rows = run(o, &q)?;
+        out.push((obj, rows));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -267,6 +552,88 @@ mod tests {
     }
 
     #[test]
+    fn parser_prefix_myslnika_i_wildcard() {
+        let q = parse("podmioty[tier=HOT,pop>=100] -domeny[dmarc=brak] limit 5").unwrap();
+        assert!(q.terms[1].negated);
+        assert_eq!(q.terms[1].object, "domeny");
+        assert!(q.terms[0].filters[1].inclusive);
+        assert_eq!(q.terms[0].filters[1].op, '>');
+    }
+
+    #[test]
+    fn run_domeny_dmarc_brak() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"A","email":"a@a.pl","sector":"wodociagi","source":"t"},
+              {"org":"B","email":"b@b.pl","sector":"wodociagi","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        o.set_domena_mail("a.pl", Some("v=spf1"), Some("v=DMARC1; p=reject"));
+        let q = parse("domeny[dmarc=brak] limit 50").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("b.pl"));
+    }
+
+    #[test]
+    fn run_tier_hot_i_pozytywny_czlon() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"A","email":"a@a.pl","sector":"wodociagi","source":"t"},
+              {"org":"B","email":"b@b.pl","sector":"wodociagi","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        o.conn()
+            .execute("UPDATE podmiot SET tier_score = 20 WHERE nazwa = 'A'", [])
+            .unwrap();
+        let q = parse("podmioty[tier=HOT] domeny[dmarc=brak] limit 50").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("A"));
+    }
+
+    #[test]
+    fn run_negacja_przetargi_i_since() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"A","email":"a@a.pl","sector":"wodociagi","source":"t"},
+              {"org":"B","email":"b@b.pl","sector":"wodociagi","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        o.upsert_przetarg("Serwer", "A", "u1", "2027-01-01", "72000000", 20)
+            .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let _ = o.log_interakcja(&crate::ontology::NewInterakcja {
+            typ: "email_sent".into(),
+            kierunek: "out".into(),
+            email: "b@b.pl".into(),
+            temat: "x".into(),
+            ts: now,
+            wynik: "-".into(),
+            ref_id: "r".into(),
+        });
+        let q = parse("podmioty[sektor=wodociagi] -przetargi[cpv=72*] limit 50").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("B"));
+
+        let q =
+            parse("podmioty[sektor=wodociagi] !interakcje[email_sent,since=30d] limit 50").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("A"));
+    }
+
+    #[test]
     fn run_negacja_wylacza_kontaktowanych() {
         let o = Ontology::open_memory().unwrap();
         o.import_leads_json(
@@ -289,5 +656,55 @@ mod tests {
         let rows = run(&o, &q).unwrap();
         assert_eq!(rows.len(), 1, "tylko B bez kontaktu");
         assert!(rows[0].contains("B"));
+    }
+
+    #[test]
+    fn run_folduje_polskie_znaki_i_wielkosc_liter() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"ZWiK Paczków","email":"biuro@zwik.paczkow.pl","sector":"wodociągi","city":"Kraków","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        let q = parse("podmioty[nazwa~paczkow] limit 10").unwrap();
+        assert_eq!(
+            run(&o, &q).unwrap().len(),
+            1,
+            "bez diakrytyku znajduje nazwę"
+        );
+        let q = parse("podmioty[miasto=krakow] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1, "= też bez diakrytyków");
+        let q = parse("podmioty[sektor=WODOCIAGI] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1, "sektor bez diakrytyków");
+    }
+
+    #[test]
+    fn run_osoby_i_szukaj_globalne() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"ZWiK Police","email":"przetargi@zwik.police.pl","sector":"wodociagi","city":"Police","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        let q = parse("osoby[email~przetargi] limit 10").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("przetargi@zwik.police.pl"));
+        let q = parse("osoby[szukaj=police] podmioty[sektor=wodociagi] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let q = parse("podmioty[szukaj=zwik.police.pl] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1, "szuka też po domenie/emailu");
+        // fraza z odstępem w cudzysłowie
+        let q = parse("podmioty[szukaj=\"zwik police\"] limit 10").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("Police"));
+        let sections = search_all(&o, "police", 10).unwrap();
+        let map: std::collections::HashMap<_, _> = sections.into_iter().collect();
+        assert_eq!(map["podmioty"].len(), 1);
+        assert_eq!(map["domeny"].len(), 1);
+        assert_eq!(map["osoby"].len(), 1);
     }
 }

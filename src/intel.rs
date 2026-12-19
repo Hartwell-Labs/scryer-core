@@ -270,12 +270,12 @@ pub fn plan(raw: &str) -> Plan {
     }
 
     // ── tier / hot / warm
-    if q.contains("hot") {
+    if contains_word(&q, "hot") {
         preds.push(Pred::TierMin(15));
         said.push("tier>=15 (HOT)".into());
-    } else if q.contains("warm") {
-        preds.push(Pred::TierMin(8));
-        said.push("tier>=8 (WARM+)".into());
+    } else if contains_word(&q, "warm") {
+        preds.push(Pred::TierMin(10));
+        said.push("tier>=10 (WARM+)".into());
     }
 
     // ── liczby: "powyżej 100000", ">50k", "ponad 1 mln", "mniej niż 20000"
@@ -635,7 +635,7 @@ fn run_podmioty(o: &Ontology, plan: &Plan) -> Result<Value, String> {
         match pred {
             Pred::Sector(s) => {
                 sub(
-                    "COALESCE(p.sektor,'') LIKE ?",
+                    "fold_search(COALESCE(p.sektor,''), ?)",
                     SV::Text(fold(s)),
                     &mut conds,
                     &mut vals,
@@ -910,6 +910,24 @@ mod tests {
         let p = plan("internet szczecin wodociągi");
         assert!(p.preds.contains(&Pred::Sector("wodociagi".into())));
         let _ = o; // internet_search testujemy integracyjnie przez smoke, nie testem jednostkowym (sieć)
+    }
+
+    #[test]
+    fn execute_folduje_polski_sektor_i_warm() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"ZWiK Łódź","email":"a@zwik.lodz.pl","sector":"wodociągi","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        let out = execute(&o, &plan("wodociagi")).unwrap();
+        assert_eq!(
+            out["count"], 1,
+            "bez diakrytyków znajduje sektor z diakrytykami"
+        );
+        let p = plan("warm");
+        assert!(p.preds.contains(&Pred::TierMin(10)));
     }
 
     #[test]

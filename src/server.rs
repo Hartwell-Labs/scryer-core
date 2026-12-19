@@ -12,7 +12,7 @@ use axum::{
     extract::{Path as AxPath, Query, Request, State},
     http::StatusCode,
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -85,7 +85,7 @@ async fn auth_middleware(req: Request, next: Next) -> Response {
 
 /// Czysta logika decyzji auth (testowalna bez spawnowania serwera).
 /// `token = None` → auth wyłączona, wszystko przepuszczone.
-/// Chronione są tylko ścieżki pod "/api/" (konsola i assety zostają publiczne).
+/// Chronione są tylko ścieżki pod "/api/*".
 fn request_authorized(path: &str, auth_header: Option<&str>, token: Option<&str>) -> bool {
     let Some(expected) = token else {
         return true;
@@ -121,13 +121,13 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
 
     let app = Router::new()
         .route("/", get(index))
-        .route("/assets/graph-engine.js", get(asset_engine_js))
         .route("/api/health", get(api_health))
         .route("/api/version", get(api_version))
         .route("/api/stats", get(api_stats))
         .route("/api/podmioty", get(api_podmioty))
         .route("/api/podmiot/:id", get(api_podmiot))
         .route("/api/query", post(api_query))
+        .route("/api/search", get(api_search))
         .route("/api/tenders", get(api_tenders))
         .route("/api/graph", get(api_graph))
         .route("/api/graph/stats", get(api_graph_stats))
@@ -138,8 +138,7 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
         .route("/api/ai", post(api_ai))
         .route("/api/attack-surface", get(api_attack_surface))
         .with_state(state)
-        // Auth na /api/* (SCRYER_TOKEN); / i assets zostają publiczne,
-        // by konsola mogła się załadować i poprosić o token.
+        // Auth na /api/* (SCRYER_TOKEN); "/" zostaje publiczne (krótka informacja).
         .layer(middleware::from_fn(auth_middleware));
 
     let addr = format!("{host}:{port}");
@@ -155,20 +154,14 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
             "WYŁĄCZONA — ustaw SCRYER_TOKEN, by chronić API (obowiązkowe przy SCRYER_HOST=0.0.0.0)"
         }
     );
-    println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/tenders /api/graph /api/ai /api/discover /api/attack-surface");
+    println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/search /api/tenders /api/graph /api/graph/stats /api/graph/bridges /api/graph/path /api/timeline /api/ai /api/discover /api/attack-surface");
+    println!("  dashboard: scryer-core tui  (terminalowy, lokalna baza)");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
 
-async fn index() -> Html<&'static str> {
-    Html(CONSOLE_HTML)
-}
-
-/// własny silnik grafu WebGL vendored w binarce — zero zależności (air-gap OK)
-async fn asset_engine_js() -> impl IntoResponse {
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/javascript")],
-        ASSET_ENGINE_JS,
-    )
+/// HTTP nie serwuje już dashboardu HTML — tymczasowe API + informacja o TUI.
+async fn index() -> &'static str {
+    "Scryer — dashboard jest teraz w terminalu: uruchom `scryer-core tui`.\nHTTP API: /api/health /api/version /api/stats /api/podmioty /api/query /api/search /api/tenders /api/graph /api/timeline /api/attack-surface\n"
 }
 
 // --------------------------------------------------------------- health ---
@@ -212,7 +205,7 @@ async fn api_stats(State(s): State<S>) -> ApiResult {
     let nodmarc: i64 =
         cnt("SELECT COUNT(*) FROM domena WHERE mx=1 AND (dmarc IS NULL OR dmarc='')");
     let hot: i64 = cnt("SELECT COUNT(*) FROM podmiot WHERE tier_score >= 15");
-    let warm: i64 = cnt("SELECT COUNT(*) FROM podmiot WHERE tier_score >= 8 AND tier_score < 15");
+    let warm: i64 = cnt("SELECT COUNT(*) FROM podmiot WHERE tier_score >= 10 AND tier_score < 15");
 
     // rozkład sektorów (do selecta filtrów w konsoli)
     let mut st = c
@@ -283,7 +276,9 @@ async fn api_podmioty(State(s): State<S>, Query(q): Query<PodmiotyQ>) -> ApiResu
         let needle = q.q.trim();
         sql.push_str(&format!(
             " AND (fold_search(p.nazwa, ?{n}) OR fold_search(p.miasto, ?{n}) OR fold_search(p.nip, ?{n})
-                 OR p.id IN (SELECT podmiot_id FROM osoba WHERE fold_search(email, ?{n}))
+                 OR fold_search(COALESCE(p.sektor,''), ?{n}) OR fold_search(COALESCE(p.wojewodztwo,''), ?{n})
+                 OR fold_search(COALESCE(p.opis,''), ?{n})
+                 OR p.id IN (SELECT podmiot_id FROM osoba WHERE fold_search(email, ?{n}) OR fold_search(COALESCE(rola,''), ?{n}) OR fold_search(COALESCE(telefon,''), ?{n}))
                  OR p.id IN (SELECT podmiot_id FROM domena WHERE fold_search(nazwa, ?{n})))",
             n = n(needle)
         ));
@@ -453,6 +448,36 @@ async fn api_query(State(s): State<S>, Json(body): Json<QueryBody>) -> ApiResult
     let parsed = query::parse(&body.q).map_err(err400)?;
     let rows = query::run(&onto, &parsed).map_err(err400)?;
     Ok(Json(json!({ "count": rows.len(), "rows": rows })))
+}
+
+// --------------------------------------------------------------- search ---
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: String,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+async fn api_search(State(s): State<S>, Query(params): Query<SearchQ>) -> ApiResult {
+    if params.q.trim().is_empty() {
+        return Err(err400("puste q"));
+    }
+    let limit = params.limit.clamp(1, 200) as usize;
+    let onto = lock_onto(&s);
+    let sections = query::search_all(&onto, &params.q, limit).map_err(err400)?;
+    let mut total = 0usize;
+    let mut out = serde_json::Map::new();
+    for (obj, rows) in sections {
+        total += rows.len();
+        out.insert(obj.to_string(), json!(rows));
+    }
+    Ok(Json(json!({
+        "q": params.q,
+        "total": total,
+        "limit": limit,
+        "sections": out,
+    })))
 }
 
 // -------------------------------------------------------------- tenders ---
@@ -1020,12 +1045,6 @@ fn persist_discovery(onto: &crate::ontology::Ontology, rep: &Value) {
     onto.log_audyt("discovery", "recon", dom);
 }
 
-// -------------------------------------------------------------- konsola ---
-
-const CONSOLE_HTML: &str = include_str!("console.html");
-
-const ASSET_ENGINE_JS: &str = include_str!("graph-engine.js");
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1047,10 +1066,9 @@ mod tests {
     }
 
     #[test]
-    fn console_and_assets_stay_public() {
+    fn root_stays_public() {
         let tok = Some("sekret");
         assert!(request_authorized("/", None, tok));
-        assert!(request_authorized("/assets/graph-engine.js", None, tok));
     }
 
     #[test]
