@@ -7,6 +7,7 @@
 //!   * zero network deps — własny minimalny klient DNS (dnsmini),
 //!   * deterministyczny output + manifest sha256 (audit-ready, LOG PR7).
 
+pub mod bip;
 pub mod bzp;
 pub mod discovery;
 pub mod dnsmini;
@@ -22,6 +23,7 @@ pub mod score;
 pub mod send;
 pub mod server;
 pub mod store;
+pub mod talus;
 pub mod tui;
 pub mod viz;
 

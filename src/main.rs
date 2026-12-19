@@ -7,7 +7,9 @@
 //!   demo                               — generuje seed demo i odpala score (dla leniwych)
 
 use scryer_core::model::Lead;
-use scryer_core::{bzp, export, intel, ontology, query, score, send, server, store, tui, viz};
+use scryer_core::{
+    bip, bzp, export, intel, ontology, query, score, send, server, store, talus, tui, viz,
+};
 use std::path::Path;
 
 fn main() {
@@ -27,6 +29,8 @@ fn main() {
         Some("note") if args.len() >= 4 => cmd_note(&args[2], &args[3..].join(" ")),
         Some("export") if args.len() >= 3 => cmd_export(&args[2]),
         Some("sync-bzp") => cmd_sync_bzp(&args[2..]),
+        Some("sync-bip") => cmd_sync_bip(&args[2..]),
+        Some("talus") if args.len() >= 3 => cmd_talus(&args[2..]),
         Some("viz") => cmd_viz(),
         Some("tui") => cmd_tui(&args[2..]),
         Some("serve") => cmd_serve(),
@@ -48,6 +52,8 @@ fn main() {
             eprintln!("  scryer-core sync-bzp [--days N] [--limit N]  (pobierz ogłoszenia z API BZP → przetargi + podmioty; SCRYER_BZP_*)");
             eprintln!("  scryer-core note <id|nazwa> <treść>          (dodaj notatkę analityka do podmiotu; audyt + wyszukiwanie)");
             eprintln!("  scryer-core export <katalog>                 (eksport JSONL wszystkich tabel + manifest sha256)");
+            eprintln!("  scryer-core sync-bip [--all] [--filter X] [--limit N]  (rejestr BIP gov.pl → podmioty/kontakty/domeny KSC)");
+            eprintln!("  scryer-core talus <plik.jsonl|-> [--include-events]   (alerty Talus EDR → sygnały + link do podmiotu; scoring)");
             eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
             eprintln!("  scryer-core search <fraza>                   (wyszukiwanie globalne: podmioty, domeny, osoby, przetargi, interakcje; SCRYER_LIMIT=20)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
@@ -341,6 +347,7 @@ fn cmd_ask(q: &str) {
                 "przetarg",
                 "interakcja",
                 "notatka",
+                "sygnal",
             ] {
                 let n: i64 = o.count_table(t).unwrap_or_else(|e| panic!("{e}"));
                 println!("  {t}: {n}");
@@ -504,6 +511,163 @@ fn cmd_sync_bzp(args: &[String]) {
                 t.org,
                 t.title
             );
+        }
+    }
+}
+
+/// Rejestr BIP (gov.pl) → podmioty KSC (zdrowie/woda/energia/transport/admin/edukacja).
+fn cmd_sync_bip(args: &[String]) {
+    let mut limit: usize = std::env::var("SCRYER_BIP_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(500);
+    let mut all = false;
+    let mut filter = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--all" => all = true,
+            "--filter" if i + 1 < args.len() => {
+                filter = args[i + 1].clone();
+                i += 1;
+            }
+            "--limit" if i + 1 < args.len() => {
+                limit = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("sync-bip: zły --limit");
+                    std::process::exit(2);
+                });
+                i += 1;
+            }
+            other => {
+                eprintln!("sync-bip: nieznany argument: {other}");
+                eprintln!("użycie: scryer-core sync-bip [--all] [--filter tekst] [--limit N]");
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    println!("BIP: pobieram rejestr aktywnych podmiotów (gov.pl)...");
+    let subjects = match bip::fetch_subjects() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("sync-bip: {e}");
+            std::process::exit(1);
+        }
+    };
+    let total = subjects.len();
+    let needle = ontology::fold_str(&filter);
+    let mut selected: Vec<(&bip::BipSubject, Option<&'static str>)> = subjects
+        .iter()
+        .filter_map(|s| {
+            let sec = bip::classify_sector(&s.name);
+            if all {
+                Some((s, sec))
+            } else if !needle.is_empty() {
+                if ontology::fold_str(&s.name).contains(&needle) {
+                    Some((s, sec))
+                } else {
+                    None
+                }
+            } else {
+                sec.map(|x| (s, Some(x)))
+            }
+        })
+        .collect();
+    selected.sort_by(|a, b| {
+        bip::sector_priority(b.1)
+            .cmp(&bip::sector_priority(a.1))
+            .then_with(|| a.0.name.cmp(&b.0.name))
+    });
+    if limit > 0 {
+        selected.truncate(limit);
+    }
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let mut count = 0usize;
+    let mut errors = 0usize;
+    let mut by_sector: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
+    let mut with_mail = 0usize;
+    for (s, sec) in &selected {
+        let sektor = sec.unwrap_or("bip");
+        match o.ensure_podmiot_from_bip(&s.name, &s.email, &s.url, &s.place, sektor, &s.phone) {
+            Ok(_) => {
+                count += 1;
+                *by_sector.entry(sektor).or_default() += 1;
+                if s.email.contains('@') {
+                    with_mail += 1;
+                }
+            }
+            Err(_) => errors += 1,
+        }
+    }
+    let sectors: Vec<String> = by_sector.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let summary = format!(
+        "{} z {total} podmiotów BIP, z e-mailem={}, błędy={}, sektory: {}",
+        count,
+        with_mail,
+        errors,
+        sectors.join(", ")
+    );
+    o.log_audyt("cli", "sync-bip", &summary);
+    println!("sync-bip: {summary}");
+}
+
+/// Import alertów/zdarzeń Talus (JSONL lub JSON) do ontologii.
+fn cmd_talus(args: &[String]) {
+    let mut include_events = false;
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--include-events" => include_events = true,
+            other if path.is_none() && !other.starts_with("--") => path = Some(other.to_string()),
+            other => {
+                eprintln!("talus: nieznany argument: {other}");
+                eprintln!("użycie: scryer-core talus <plik.jsonl|-> [--include-events]");
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = path else {
+        eprintln!("talus: podaj plik JSON/JSONL albo - (stdin)");
+        std::process::exit(2);
+    };
+    let raw = if path == "-" {
+        use std::io::Read as _;
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+            eprintln!("talus: stdin: {e}");
+            std::process::exit(1);
+        }
+        buf
+    } else {
+        match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("talus: nie mogę czytać {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    };
+    let events = match talus::parse_events(&raw, include_events) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("talus: {e}");
+            std::process::exit(1);
+        }
+    };
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    match o.add_talus_events(&events) {
+        Ok((received, inserted, linked)) => {
+            println!("talus: otrzymane={received}, nowe={inserted}, polinkowane={linked}");
+            if inserted > 0 {
+                println!("  przelicz scoring: scryer-core score-db");
+            }
+        }
+        Err(e) => {
+            eprintln!("talus: {e}");
+            std::process::exit(1);
         }
     }
 }

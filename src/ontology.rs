@@ -484,6 +484,86 @@ impl Ontology {
         self.import_tenders(&tenders)
     }
 
+    /// Podmiot z rejestru BIP: znajdź lub utwórz (po nazwie+miasto, potem nazwie),
+    /// uzupełnij brakujące pola, dodaj kontakt e-mail i domenę do reconu.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_podmiot_from_bip(
+        &self,
+        nazwa: &str,
+        email: &str,
+        url: &str,
+        miasto: &str,
+        sektor: &str,
+        telefon: &str,
+    ) -> SqlResult<i64> {
+        let nazwa = nazwa.trim();
+        if nazwa.is_empty() {
+            return Err(rusqlite::Error::InvalidParameterName("pusta nazwa".into()));
+        }
+        let mut pid: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM podmiot WHERE fold(nazwa)=fold(?1)
+                 AND COALESCE(miasto,'')=COALESCE(?2,'') LIMIT 1",
+                params![nazwa, miasto],
+                |r| r.get(0),
+            )
+            .ok();
+        if pid.is_none() {
+            pid = self
+                .conn
+                .query_row(
+                    "SELECT id FROM podmiot WHERE fold(nazwa)=fold(?1) LIMIT 1",
+                    params![nazwa],
+                    |r| r.get(0),
+                )
+                .ok();
+        }
+        let zrodla = if url.trim().is_empty() {
+            "BIP".to_string()
+        } else {
+            format!("BIP; {}", url.trim())
+        };
+        let id = match pid {
+            Some(id) => {
+                let _ = self.conn.execute(
+                    "UPDATE podmiot SET
+                       sektor = CASE WHEN COALESCE(sektor,'')='' THEN ?2 ELSE sektor END,
+                       miasto = CASE WHEN COALESCE(miasto,'')='' THEN ?3 ELSE miasto END,
+                       zrodla = CASE WHEN COALESCE(zrodla,'')='' THEN ?4 ELSE zrodla END
+                     WHERE id = ?1",
+                    params![id, sektor, miasto, zrodla],
+                );
+                id
+            }
+            None => self.upsert_podmiot(&NewPodmiot {
+                nazwa: nazwa.to_string(),
+                nip: String::new(),
+                sektor: sektor.to_string(),
+                wojewodztwo: String::new(),
+                miasto: miasto.to_string(),
+                pop: 0,
+                zrodla,
+            })?,
+        };
+        let email = email.trim().to_lowercase();
+        if email.contains('@') {
+            let dom = email.split('@').nth(1).unwrap_or("");
+            if dom.contains('.') {
+                let _ = self.upsert_osoba_email(&email, "bip", id);
+                let _ = self.upsert_domena(dom, false, id);
+                if !telefon.trim().is_empty() {
+                    let _ = self.conn.execute(
+                        "UPDATE osoba SET telefon = COALESCE(NULLIF(telefon,''), ?1)
+                         WHERE email = ?2",
+                        params![telefon.trim(), email],
+                    );
+                }
+            }
+        }
+        Ok(id)
+    }
+
     /// Zapis listy przetargów (np. z konektora BZP) do ontologii. Idempotentny.
     pub fn import_tenders(&self, tenders: &[crate::bzp::Tender]) -> Result<usize, String> {
         let mut n = 0usize;
@@ -566,6 +646,155 @@ impl Ontology {
         Ok(id)
     }
 
+    /// Sygnały Talusa dla podmiotu (najnowsze pierwsze).
+    pub fn sygnaly_for(&self, podmiot_id: i64) -> SqlResult<Vec<SygnalRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ts, COALESCE(typ,''), COALESCE(host,''), COALESCE(score,0),
+                    COALESCE(powody,'')
+             FROM sygnal WHERE podmiot_id=?1 ORDER BY ts DESC, id DESC LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![podmiot_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Rozwiąż podmiot dla sygnału: jawne id → domena/host → organizacja.
+    fn resolve_sygnal_podmiot(&self, s: &NewSygnal) -> Option<i64> {
+        if let Some(pid) = s.podmiot_id {
+            let ok: bool = self
+                .conn
+                .query_row("SELECT 1 FROM podmiot WHERE id=?1", params![pid], |_| {
+                    Ok(true)
+                })
+                .unwrap_or(false);
+            if ok {
+                return Some(pid);
+            }
+        }
+        for cand in [&s.domain, &s.host] {
+            let d = cand.trim().trim_end_matches('.').to_lowercase();
+            if d.is_empty() {
+                continue;
+            }
+            if let Ok(pid) = self.conn.query_row(
+                "SELECT podmiot_id FROM domena
+                 WHERE fold(nazwa) = fold(?1) OR fold(?1) LIKE '%.' || fold(nazwa)
+                 ORDER BY LENGTH(nazwa) DESC LIMIT 1",
+                params![d],
+                |r| r.get(0),
+            ) {
+                return Some(pid);
+            }
+        }
+        let org = s.org.trim();
+        if !org.is_empty() {
+            if let Ok(pid) = self.conn.query_row(
+                "SELECT id FROM podmiot
+                 WHERE fold(nazwa) = fold(?1) OR fold(nazwa) LIKE '%' || fold(?1) || '%'
+                 ORDER BY LENGTH(nazwa) LIMIT 1",
+                params![org],
+                |r| r.get(0),
+            ) {
+                return Some(pid);
+            }
+        }
+        None
+    }
+
+    /// Zapis sygnałów Talusa (dedupe: zrodlo+ref_id). Zwraca
+    /// (otrzymane, nowe, polinkowane z podmiotem).
+    pub fn add_talus_events(
+        &self,
+        events: &[crate::talus::TalusEvent],
+    ) -> Result<(usize, usize, usize), String> {
+        let mut inserted = 0usize;
+        let mut linked = 0usize;
+        for ev in events {
+            let mut ns = NewSygnal {
+                ts: ev.ts,
+                zrodlo: "talus".into(),
+                typ: ev.typ.clone(),
+                kind: ev.kind.clone(),
+                host: ev.host.clone(),
+                pid: ev.pid,
+                comm: ev.comm.clone(),
+                file: ev.file.clone(),
+                score: ev.score,
+                early: ev.early,
+                powody: ev.powody.clone(),
+                ref_id: ev.ref_id.clone(),
+                podmiot_id: ev.podmiot_id,
+                org: ev.org.clone(),
+                domain: ev.domain.clone(),
+            };
+            ns.podmiot_id = self.resolve_sygnal_podmiot(&ns);
+            if ns.podmiot_id.is_some() {
+                linked += 1;
+            }
+            let changed = self
+                .conn
+                .execute(
+                    "INSERT INTO sygnal (ts, zrodlo, typ, kind, host, pid, comm, file,
+                                     score, early, powody, ref_id, podmiot_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(zrodlo, ref_id) DO NOTHING",
+                    params![
+                        ns.ts,
+                        ns.zrodlo,
+                        ns.typ,
+                        ns.kind,
+                        ns.host,
+                        ns.pid,
+                        ns.comm,
+                        ns.file,
+                        ns.score,
+                        ns.early as i64,
+                        ns.powody,
+                        ns.ref_id,
+                        ns.podmiot_id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed > 0 {
+                inserted += 1;
+            }
+        }
+        let summary = format!(
+            "otrzymane={}, nowe={}, polinkowane={}",
+            events.len(),
+            inserted,
+            linked
+        );
+        self.log_audyt("talus", "import", &summary);
+        Ok((events.len(), inserted, linked))
+    }
+
+    /// Wszystkie sygnały (do API/CLI): (ts, zrodlo, typ, kind, host, comm, score, powody, nazwa).
+    pub fn sygnaly_list(&self, limit: usize) -> SqlResult<Vec<SygnalListRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.ts, s.zrodlo, s.typ, COALESCE(s.kind,''), COALESCE(s.host,''),
+                    COALESCE(s.comm,''), COALESCE(s.score,0), COALESCE(s.powody,''),
+                    COALESCE(p.nazwa,'')
+             FROM sygnal s LEFT JOIN podmiot p ON p.id = s.podmiot_id
+             ORDER BY s.ts DESC, s.id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        rows.collect()
+    }
+
     /// Notatki podmiotu, od najnowszej: (ts, autor, tresc).
     pub fn notatki_for(&self, podmiot_id: i64) -> SqlResult<Vec<(i64, String, String)>> {
         let mut stmt = self.conn.prepare(
@@ -618,6 +847,7 @@ impl Ontology {
             "interakcja",
             "wskaznik",
             "notatka",
+            "sygnal",
             "audyt",
         ];
         let mut files = serde_json::Map::new();
@@ -686,6 +916,7 @@ impl Ontology {
             "przetarg",
             "interakcja",
             "notatka",
+            "sygnal",
             "audyt",
         ];
         if !allowed.contains(&table) {
@@ -742,6 +973,40 @@ pub struct NewInterakcja {
     pub ts: i64,
     pub wynik: String,
     pub ref_id: String,
+}
+
+/// (ts, typ, host, score, powody) — sygnał w szczegółach podmiotu.
+pub type SygnalRow = (i64, String, String, i64, String);
+/// (ts, zrodlo, typ, kind, host, comm, score, powody, podmiot) — lista sygnałów.
+pub type SygnalListRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+);
+
+#[derive(Debug, Clone)]
+pub struct NewSygnal {
+    pub ts: i64,
+    pub zrodlo: String,
+    pub typ: String,
+    pub kind: String,
+    pub host: String,
+    pub pid: i64,
+    pub comm: String,
+    pub file: String,
+    pub score: i64,
+    pub early: bool,
+    pub powody: String,
+    pub ref_id: String,
+    pub podmiot_id: Option<i64>,
+    pub org: String,
+    pub domain: String,
 }
 
 const SCHEMA: &str = r#"
@@ -828,6 +1093,28 @@ CREATE TABLE IF NOT EXISTS notatka (
 );
 CREATE INDEX IF NOT EXISTS idx_notatka_podmiot ON notatka(podmiot_id);
 CREATE INDEX IF NOT EXISTS idx_notatka_ts ON notatka(ts DESC);
+
+-- Sygnały z zewnętrznych sensorów (Talus EDR, webhooki); dedupe po ref_id.
+CREATE TABLE IF NOT EXISTS sygnal (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  zrodlo TEXT NOT NULL DEFAULT 'talus',
+  typ TEXT NOT NULL DEFAULT 'alert',
+  kind TEXT DEFAULT '',
+  host TEXT DEFAULT '',
+  pid INTEGER DEFAULT 0,
+  comm TEXT DEFAULT '',
+  file TEXT DEFAULT '',
+  score INTEGER DEFAULT 0,
+  early INTEGER DEFAULT 0,
+  powody TEXT DEFAULT '',
+  ref_id TEXT NOT NULL,
+  podmiot_id INTEGER REFERENCES podmiot(id),
+  created_ts INTEGER DEFAULT (unixepoch()),
+  UNIQUE(zrodlo, ref_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sygnal_podmiot ON sygnal(podmiot_id);
+CREATE INDEX IF NOT EXISTS idx_sygnal_ts ON sygnal(ts DESC);
 
 -- Wskaźniki infrastruktury (pasywny DNS): IP/MX/NS obserwowane dla domeny.
 -- Podstawa inference "wspólna infra" (dwa podmioty na tym samym MX/NS/IP).
@@ -1003,6 +1290,19 @@ impl Ontology {
                 if contact_is_freemail(*pid) {
                     s -= 4;
                 }
+            }
+            // Talus EDR: incydent na hoście podmiotu = pilny sygnał (++urgency).
+            let (alerts, max_alert): (i64, i64) = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(MAX(score),0) FROM sygnal
+                     WHERE zrodlo='talus' AND typ='alert' AND podmiot_id=?1",
+                    [pid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or((0, 0));
+            if alerts > 0 {
+                s += if max_alert >= 65 { 4 } else { 2 };
             }
             let tier = if s >= 15 {
                 "HOT"
@@ -1203,6 +1503,40 @@ mod tests {
         assert!(dir.join("manifest.json").exists());
         assert!(dir.join("manifest.sha256").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bip_podmiot_i_bonus_talus_w_scoringu() {
+        let o = Ontology::open_memory().unwrap();
+        let a = o
+            .ensure_podmiot_from_bip(
+                "Szpital Powiatowy",
+                "kontakt@szpital.pl",
+                "https://bip.szpital.pl/",
+                "Szczecin",
+                "szpital",
+                "+48 11 222 33 44",
+            )
+            .unwrap();
+        let b = o
+            .ensure_podmiot_from_bip(
+                "Szpital Powiatowy",
+                "kontakt@szpital.pl",
+                "https://bip.szpital.pl/",
+                "Szczecin",
+                "szpital",
+                "+48 11 222 33 44",
+            )
+            .unwrap();
+        assert_eq!(a, b, "BIP idempotentny");
+        assert!(o.podmiot_by_email("kontakt@szpital.pl").unwrap().is_some());
+        let raw = r#"[{"ts":"2026-12-19T14:00:00Z","type":"alert","pid":7,"comm":"enc","opens":10,"score":80,"reasons":["marker"],"host":"mail.szpital.pl"}]"#;
+        let ev = crate::talus::parse_events(raw, false).unwrap();
+        let (_, ins, linked) = o.add_talus_events(&ev).unwrap();
+        assert_eq!((ins, linked), (1, 1));
+        let (updated, hot, _, _) = o.backfill_tier_scores();
+        assert_eq!(updated, 1);
+        assert_eq!(hot, 1, "szpital 10 + kontakt 3 + alert Talus 4 = 17 (HOT)");
     }
 
     #[test]

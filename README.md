@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 92 testy jednostkowe, parser DNS testowany na
+1. **Code over claims** — 97 testów jednostkowych, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -58,6 +58,15 @@ scryer-core score-db
 # żywy konektor BZP (publiczne API e-Zamówienia, bez klucza):
 scryer-core sync-bzp --days 7 --limit 300 --min-score 8
 
+# żywy konektor BIP (centralny rejestr gov.pl: XML w ZIP → podmioty KSC):
+scryer-core sync-bip --limit 500            # zdrowie/woda/energia/transport/admin/edukacja
+scryer-core sync-bip --filter szpital --limit 50
+scryer-core sync-bip --all --limit 2000
+
+# integracja z Talusem (alerty EDR JSON/JSONL; link po domenie/hoscie i scoring):
+scryer-core talus talus-alerts.jsonl
+scryer-core score-db
+
 # akcje analityka (zapis z audytem) i eksport dowodowy JSONL + sha256:
 scryer-core note 1 "Spotkanie: omówić pilota KSC w Q1"
 scryer-core ask 'notatki[tresc~pilota]'
@@ -101,7 +110,7 @@ tierów, sektory, podatność HOT bez DMARC, top leady i oś zdarzeń.
 filtrami (`t`, `d`, `f`), sortowaniem (`s`) i panelem szczegółów (`Enter`).
 - **Graf** — mosty grafu i huby wspólnej infrastruktury (MX/NS/IP).
 - **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`);
-  obiekty: podmioty, domeny, osoby, przetargi, interakcje, notatki; filtr `szukaj=`
+  obiekty: podmioty, domeny, osoby, przetargi, interakcje, notatki, sygnały; filtr `szukaj=`
   działa pełnotekstowo, także bez polskich znaków.
 
 Klawisze: `1`–`7` lub `Tab` — widoki, `↑↓`/`j k` — wybór, `Enter` — szczegóły,
@@ -122,6 +131,7 @@ i cache 16 MB — listy i graf ładują się jednym przejściem po lokalnym plik
 | Hook: aktywny przetarg (BZP) | +4 |
 | Hook: KSC >7 dni / NIS2 / CeZ | +2–3 |
 | Email zweryfikowany | +3 |
+| Alert Talus EDR na hoście podmiotu (score ≥65 / inny) | +4 / +2 |
 
 Tiere: **HOT** ≥15 (1. fala), **WARM** 10–14 (2. fala), **COLD** <10 (nurture).
 
@@ -151,7 +161,10 @@ src/
 ├── enrich.rs   — pasywne wzbogacanie (alias na store::audit_all)
 ├── export.rs   — DnsAudit, briefy markdown, snapshot JSON
 ├── store.rs    — audit_domain/audit_all, trwałość JSON
-├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP, notatki, eksport JSONL + sha256, recon)
+├── bip.rs      — konektor rejestru BIP (ZIP/XML gov.pl, klasyfikacja sektorów KSC)
+├── bzp.rs      — konektor API BZP + scoring przetargów pod Talus
+├── talus.rs    — integracja z Talus EDR (alerty JSON/JSONL → sygnały + link)
+├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP/BIP, notatki, sygnały, eksport JSONL + sha256, recon)
 ├── query.rs    — dQuery: język zapytań decyzyjnych + wyszukiwanie globalne
 ├── graphx.rs   — analityka grafu (mosty, komponenty, huby infrastruktury)
 ├── tui.rs      — terminalowy dashboard (Canvas → ANSI, crossterm)
@@ -166,11 +179,11 @@ Benchmark: Palantir Ontology (obiekty + linki + akcje + audyt), OpenCTI/Maltego
 
 | Warstwa | Co jest w Scryerze |
 |---|---|
-| **Dane** | podmiot, domena, osoba, przetarg, interakcja, wskaźnik infrastruktury, notatka; źródła (`zrodla`, `audyt`) |
+| **Dane** | podmiot, domena, osoba, przetarg, interakcja, wskaźnik infrastruktury, notatka, sygnał (Talus); źródła (`zrodla`, `audyt`) |
 | **Logika** | scoring z rozbiciem punktów, dQuery, NL `ask`, scoring BZP pod Talus, graf (mosty, huby, ścieżki) |
 | **Kinetyka** | notatki analityka (CLI/API, zawsze z audytem), suppression w `send`, akta interakcji |
 | **Dowody** | eksport JSONL wszystkich tabel + `manifest.json` i `manifest.sha256` do weryfikacji |
-| **Źródła** | BZP API (e-Zamówienia), pasywny DNS (SPF/DMARC/MX/NS/IP), RDAP, crt.sh, WWW, JSON import |
+| **Źródła** | BZP API (e-Zamówienia), BIP (rejestr gov.pl), Talus EDR (JSON/API), pasywny DNS (SPF/DMARC/MX/NS/IP), RDAP, crt.sh, WWW, JSON import |
 
 BZP: `sync-bzp` pobiera ogłoszenia o zamówieniu z publicznego API
 `ezamowienia.gov.pl/mo-board/api/v1/notice` (paginacja `SearchAfter`,
@@ -193,7 +206,9 @@ GET /api/graph/stats     # skala, spójność, kruchość, liczba hubów
 GET /api/graph/bridges   # krawędzie krytyczne
 GET /api/graph/path?from=p:1&to=d:7
 GET /api/timeline?limit=300   # interakcje + audyt jednym strumieniem
-GET /api/search?q=fraza&limit=20   # pełnotekstowo: podmioty/domeny/osoby/przetargi/interakcje
+GET /api/search?q=fraza&limit=20   # pełnotekstowo: wszystkie obiekty, w tym notatki i sygnały
+GET /api/sygnaly?limit=100         # sygnały (Talus) z linkiem do podmiotu
+POST /api/talus/events             # webhook: alerty Talus JSON → sygnały + audyt
 ```
 
 ## Mapa drogowa
@@ -205,9 +220,9 @@ GET /api/search?q=fraza&limit=20   # pełnotekstowo: podmioty/domeny/osoby/przet
       higiena/ryzyko domeny, `/api/health` i `/api/version`
 - [x] Dashboard TUI na lokalnej bazie (zastąpił konsolę HTML) + indeksy SQLite
 - [x] Konektor BZP (publiczne API e-Zamówienia → przetargi + podmioty)
+- [x] Konektor BIP (centralny eksport XML gov.pl → podmioty, kontakty, domeny KSC; opcjonalnie harvest stron BIP per organizacja pozostaje rozszerzeniem)
+- [x] Integracja z Talusem (alerty JSON/JSONL → sygnały, link po domenie/hoscie, bonus w scoringu, API `/api/talus/events`)
 - [x] Notatki analityka (CLI/API + audyt + dQuery/search) i eksport dowodowy JSONL + sha256
-- [ ] Konektor BIP (harvest stron BIP per organizacja)
-- [ ] Integracja z Talusem (zdarzenia jako sygnały do scoringu)
 
 ---
 *Hartwell Labs — visibility is defense you can't protect what you can't see.*

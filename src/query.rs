@@ -2,7 +2,7 @@
 //!
 //! Gramatyka (deterministyczna, bez LLM; audit-ready):
 //!   <obiekt>[filtr1,filtr2...] [<obiekt2>[...]] [!<obiekt2>[...]] [limit N]
-//! Obiekty: podmioty | domeny | osoby | przetargi | interakcje | notatki
+//! Obiekty: podmioty | domeny | osoby | przetargi | interakcje | notatki | sygnaly
 //! Filtry:  klucz=wartość | klucz>liczba | klucz<liczba | klucz~fragment
 //!          klucz>=liczba | klucz<=liczba | wildcard: cpv=72*
 //!          szukaj=fraza — pełnotekstowo po wszystkich polach obiektu
@@ -191,7 +191,10 @@ fn where_for(
                            AND (fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
                                 OR fold_search(COALESCE(d.spf,''),{p}))) \
                      OR EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id=p.id \
-                           AND fold_search(n.tresc,{p})))"
+                           AND fold_search(n.tresc,{p})) \
+                     OR EXISTS (SELECT 1 FROM sygnal s WHERE s.podmiot_id=p.id \
+                           AND (fold_search(COALESCE(s.host,''),{p}) OR fold_search(COALESCE(s.powody,''),{p}) \
+                                OR fold_search(COALESCE(s.comm,''),{p}))))"
                 ),
                 "domeny" => format!(
                     "(fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
@@ -217,6 +220,11 @@ fn where_for(
                     "(fold_search(n.tresc,{p}) OR fold_search(COALESCE(n.autor,''),{p}) \
                      OR fold_search(p.nazwa,{p}))"
                 ),
+                "sygnaly" => format!(
+                    "(fold_search(COALESCE(s.host,''),{p}) OR fold_search(COALESCE(s.comm,''),{p}) \
+                     OR fold_search(COALESCE(s.kind,''),{p}) OR fold_search(COALESCE(s.powody,''),{p}) \
+                     OR fold_search(COALESCE(s.file,''),{p}) OR fold_search(COALESCE(p.nazwa,''),{p}))"
+                ),
                 other => return Err(format!("nieznany obiekt: {other}")),
             };
             conds.push(cond);
@@ -239,6 +247,14 @@ fn where_for(
                     .parse()
                     .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
                 conds.push(format!("n.ts >= unixepoch() - {}", days * 86400));
+                continue;
+            }
+            ("sygnaly", "since", '=') => {
+                let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let days: i64 = digits
+                    .parse()
+                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                conds.push(format!("s.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
             ("podmioty", "tier", '=') => {
@@ -291,6 +307,14 @@ fn where_for(
             ("notatki", "tresc" | "tekst", '=' | '~') => ("n.tresc", op_sql(f), true),
             ("notatki", "autor", '=' | '~') => ("n.autor", op_sql(f), true),
             ("notatki", "podmiot" | "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
+            ("sygnaly", "typ", '=') => ("s.typ", "=", true),
+            ("sygnaly", "kind", '=' | '~') => ("s.kind", op_sql(f), true),
+            ("sygnaly", "host", '=' | '~') => ("s.host", op_sql(f), true),
+            ("sygnaly", "comm", '=' | '~') => ("s.comm", op_sql(f), true),
+            ("sygnaly", "file", '=' | '~') => ("s.file", op_sql(f), true),
+            ("sygnaly", "powody", '=' | '~') => ("s.powody", op_sql(f), true),
+            ("sygnaly", "score" | "match", '=' | '>' | '<') => ("s.score", num_sql(f), false),
+            ("sygnaly", "podmiot" | "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
             _ => return Err(format!("nieznany filtr {}{} dla {}", f.key, f.op, object)),
         };
         if text {
@@ -348,6 +372,42 @@ fn link_exists(main: &str, term: &str) -> Result<&'static str, String> {
         }
         ("podmioty", "notatki") => {
             "EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id = p.id AND ({W}))"
+        }
+        ("podmioty", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s WHERE s.podmiot_id = p.id AND ({W}))"
+        }
+        ("domeny", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s WHERE s.podmiot_id = d.podmiot_id AND ({W}))"
+        }
+        ("osoby", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s WHERE s.podmiot_id = o.podmiot_id AND ({W}))"
+        }
+        ("przetargi", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s JOIN podmiot p ON p.id = s.podmiot_id WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("interakcje", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s JOIN podmiot p ON p.id = s.podmiot_id WHERE s.podmiot_id = i.podmiot_id AND ({W}))"
+        }
+        ("notatki", "sygnaly") => {
+            "EXISTS (SELECT 1 FROM sygnal s JOIN podmiot p ON p.id = s.podmiot_id WHERE s.podmiot_id = n.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.id = s.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE d.podmiot_id = s.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o JOIN podmiot p ON p.id = o.podmiot_id WHERE o.podmiot_id = s.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = s.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i WHERE i.podmiot_id = s.podmiot_id AND ({W}))"
+        }
+        ("sygnaly", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n JOIN podmiot p ON p.id = n.podmiot_id WHERE n.podmiot_id = s.podmiot_id AND ({W}))"
         }
         ("domeny", "notatki") => {
             "EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id = d.podmiot_id AND ({W}))"
@@ -470,6 +530,11 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
             "SELECT n.ts, COALESCE(n.autor,''), COALESCE(p.nazwa,''), n.tresc \
              FROM notatka n JOIN podmiot p ON p.id = n.podmiot_id WHERE {w}"
         ),
+        "sygnaly" => format!(
+            "SELECT s.ts, COALESCE(s.typ,''), COALESCE(s.kind,''), COALESCE(s.host,''), \
+             COALESCE(s.comm,''), COALESCE(s.score,0), COALESCE(s.powody,'') \
+             FROM sygnal s LEFT JOIN podmiot p ON p.id = s.podmiot_id WHERE {w}"
+        ),
         other => return Err(format!("nieznany obiekt: {other}")),
     };
 
@@ -500,6 +565,7 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
         "przetargi" => " ORDER BY COALESCE(t.match_score,0) DESC, t.deadline, t.tytul",
         "interakcje" => " ORDER BY i.ts DESC",
         "notatki" => " ORDER BY n.ts DESC",
+        "sygnaly" => " ORDER BY s.ts DESC",
         _ => "",
     };
     sql.push_str(order);
@@ -547,6 +613,7 @@ pub fn search_all(
         "przetargi",
         "interakcje",
         "notatki",
+        "sygnaly",
     ];
     let mut out = Vec::with_capacity(objects.len());
     for obj in objects {
@@ -783,5 +850,21 @@ mod tests {
         let map: std::collections::HashMap<_, _> = sections.into_iter().collect();
         assert_eq!(map["notatki"].len(), 1);
         assert_eq!(map["podmioty"].len(), 1);
+
+        // sygnały Talusa: import, link po domenie, filtr i wyszukiwanie
+        let raw = r#"{"ts":"2026-12-19T14:09:17Z","type":"alert","pid":42,"comm":"encrypt0r","opens":812,"score":85,"early":false,"reasons":["marker"],"domain":"zwik.police.pl"}"#;
+        let ev = crate::talus::parse_events(raw, false).unwrap();
+        let (r, ins, linked) = o.add_talus_events(&ev).unwrap();
+        assert_eq!((r, ins, linked), (1, 1, 1));
+        assert_eq!(o.add_talus_events(&ev).unwrap().1, 0, "dedupe po ref_id");
+        let q = parse("sygnaly[score>60] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let q = parse("podmioty[szukaj=encrypt0r] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1, "szuka też po sygnałach");
+        let q = parse("podmioty[szukaj=police] sygnaly[typ=alert] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let sections = search_all(&o, "encrypt0r", 10).unwrap();
+        let map: std::collections::HashMap<_, _> = sections.into_iter().collect();
+        assert_eq!(map["sygnaly"].len(), 1);
     }
 }

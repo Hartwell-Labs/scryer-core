@@ -2919,6 +2919,7 @@ fn draw_modal(c: &mut Canvas, m: &Modal) {
 
 fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
     let notatki = o.notatki_for(p.id).unwrap_or_default();
+    let sygnaly = o.sygnaly_for(p.id).unwrap_or_default();
     let tcol = tier_color(p.tier());
     let mut out =
         vec![
@@ -3065,6 +3066,26 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
             if !any {
                 out.push(ln("  brak interakcji", DIM, false));
             }
+        }
+    }
+    out.push(ln("", TEXT, false));
+    out.push(ln(format!("▸ SYGNAŁY ({})", sygnaly.len()), ACCENT, true));
+    if sygnaly.is_empty() {
+        out.push(ln("  brak sygnałów", DIM, false));
+    } else {
+        for (ts, typ, host, score, powody) in sygnaly {
+            out.push(ln(
+                format!(
+                    "  {}  [{}]  host={}  score={}  {}",
+                    fmt_ts(ts),
+                    typ,
+                    if host.is_empty() { "—" } else { &host },
+                    score,
+                    if powody.is_empty() { "—" } else { &powody }
+                ),
+                if score >= 65 { RED } else { ACCENT2 },
+                false,
+            ));
         }
     }
     out.push(ln("", TEXT, false));
