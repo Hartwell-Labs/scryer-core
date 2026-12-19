@@ -47,7 +47,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
     let mut body = q;
     if let Some(pos) = q.to_lowercase().rfind("limit ") {
         let num = q[pos + 6..].trim();
-        limit = num.parse().map_err(|_| format!("zły limit: {num}"))?;
+        limit = num.parse().map_err(|_| format!("invalid limit: {num}"))?;
         body = &q[..pos];
     }
 
@@ -64,7 +64,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
             Some((o, rest)) => {
                 let f = rest
                     .strip_suffix(']')
-                    .ok_or_else(|| format!("brak ] w: {raw}"))?;
+                    .ok_or_else(|| format!("missing ] in: {raw}"))?;
                 (o, f)
             }
             None => (raw, ""),
@@ -89,7 +89,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
                     // filtr bez operatora: "email_sent" == typ=email_sent (skrót)
                     let val = unquote(f);
                     if val.is_empty() || val.chars().any(char::is_whitespace) {
-                        return Err(format!("brak operatora w filtrze: {}", f.trim()));
+                        return Err(format!("missing operator in filter: {}", f.trim()));
                     }
                     filters.push(Filter {
                         key: normalize_key(&obj, "typ"),
@@ -114,7 +114,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
         });
     }
     if terms.is_empty() {
-        return Err("puste zapytanie".into());
+        return Err("empty query".into());
     }
     Ok(Query { terms, limit })
 }
@@ -149,7 +149,7 @@ fn split_terms(body: &str) -> Result<Vec<String>, String> {
         }
     }
     if in_quotes {
-        return Err("brak zamykającego cudzysłowu".into());
+        return Err("unterminated quote".into());
     }
     if !cur.is_empty() {
         out.push(cur);
@@ -303,7 +303,7 @@ fn where_for(
                      OR fold_search(s.url,{p}) OR fold_search(COALESCE(s.snippet,''),{p}) \
                      OR fold_search(COALESCE(s.domena,''),{p}))"
                 ),
-                other => return Err(format!("nieznany obiekt: {other}")),
+                other => return Err(format!("unknown object: {other}")),
             };
             conds.push(cond);
             vals.push(f.val.clone());
@@ -315,7 +315,7 @@ fn where_for(
                 let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
                 let days: i64 = digits
                     .parse()
-                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                    .map_err(|_| format!("invalid since format: {} (e.g. since=30d)", f.val))?;
                 conds.push(format!("i.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
@@ -323,7 +323,7 @@ fn where_for(
                 let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
                 let days: i64 = digits
                     .parse()
-                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                    .map_err(|_| format!("invalid since format: {} (e.g. since=30d)", f.val))?;
                 conds.push(format!("n.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
@@ -331,7 +331,7 @@ fn where_for(
                 let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
                 let days: i64 = digits
                     .parse()
-                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                    .map_err(|_| format!("invalid since format: {} (e.g. since=30d)", f.val))?;
                 conds.push(format!("s.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
@@ -339,7 +339,7 @@ fn where_for(
                 let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
                 let days: i64 = digits
                     .parse()
-                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                    .map_err(|_| format!("invalid since format: {} (e.g. since=30d)", f.val))?;
                 conds.push(format!("s.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
@@ -348,7 +348,7 @@ fn where_for(
                     "HOT" => "p.tier_score >= 15",
                     "WARM" => "(p.tier_score >= 10 AND p.tier_score < 15)",
                     "COLD" => "p.tier_score < 10",
-                    _ => return Err(format!("zły tier: {} (HOT|WARM|COLD)", f.val)),
+                    _ => return Err(format!("invalid tier: {} (HOT|WARM|COLD)", f.val)),
                 };
                 conds.push(cond.into());
                 continue;
@@ -407,7 +407,7 @@ fn where_for(
             ("slady", "url", '=' | '~') => ("s.url", op_sql(f), true),
             ("slady", "snippet", '=' | '~') => ("s.snippet", op_sql(f), true),
             ("slady", "zrodlo", '=' | '~') => ("s.zrodlo", op_sql(f), true),
-            _ => return Err(format!("nieznany filtr {}{} dla {}", f.key, f.op, object)),
+            _ => return Err(format!("unknown filter {}{} for {}", f.key, f.op, object)),
         };
         if text {
             // fold: wyszukiwanie odporne na wielkość liter i polskie znaki
@@ -591,16 +591,16 @@ fn link_exists(main: &str, term: &str) -> Result<&'static str, String> {
         ("slady", "podmioty") => {
             "EXISTS (SELECT 1 FROM podmiot p JOIN domena d ON d.podmiot_id = p.id WHERE d.nazwa = s.domena AND ({W}))"
         }
-        _ => return Err(format!("nieznany obiekt: {term}")),
+        _ => return Err(format!("unknown object: {term}")),
     };
     Ok(s)
 }
 
 /// Wykonaj zapytanie; zwraca wiersze jako stringi gotowe do wydruku.
 pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
-    let first = q.terms.first().ok_or("brak warunków")?;
+    let first = q.terms.first().ok_or("no terms")?;
     if first.negated {
-        return Err("pierwszy człon nie może być negacją".into());
+        return Err("first term cannot be negated".into());
     }
     let main = first.object.as_str();
     let (w0, mut vals) = where_for(main, &first.filters, 0)?;
@@ -644,7 +644,7 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
              COALESCE(s.snippet,''), s.url \
              FROM slad s WHERE {w}"
         ),
-        other => return Err(format!("nieznany obiekt: {other}")),
+        other => return Err(format!("unknown object: {other}")),
     };
 
     // Kolejne człony: pozytywny = ma powiązany obiekt, negacja = bez takiego obiektu.

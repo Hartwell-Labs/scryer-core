@@ -814,13 +814,13 @@ impl View {
     }
     fn title(self) -> &'static str {
         match self {
-            View::Pulpit => "Pulpit",
-            View::Podmioty => "Podmioty",
-            View::Domeny => "Domeny",
-            View::Przetargi => "Przetargi",
-            View::Interakcje => "Interakcje",
-            View::Graf => "Graf",
-            View::Zapytanie => "Zapytanie",
+            View::Pulpit => "Dashboard",
+            View::Podmioty => "Entities",
+            View::Domeny => "Domains",
+            View::Przetargi => "Tenders",
+            View::Interakcje => "Interactions",
+            View::Graf => "Graph",
+            View::Zapytanie => "Query",
         }
     }
     fn next(self, dir: i32) -> View {
@@ -831,10 +831,10 @@ impl View {
     fn from_name(s: &str) -> Option<View> {
         match s.trim().to_lowercase().as_str() {
             "pulpit" | "dashboard" => Some(View::Pulpit),
-            "podmioty" => Some(View::Podmioty),
-            "domeny" => Some(View::Domeny),
-            "przetargi" => Some(View::Przetargi),
-            "interakcje" => Some(View::Interakcje),
+            "podmioty" | "entities" | "entity" => Some(View::Podmioty),
+            "domeny" | "domains" | "domain" => Some(View::Domeny),
+            "przetargi" | "tenders" | "tender" => Some(View::Przetargi),
+            "interakcje" | "interactions" | "interaction" => Some(View::Interakcje),
             "graf" | "graph" => Some(View::Graf),
             "zapytanie" | "query" | "ask" => Some(View::Zapytanie),
             _ => None,
@@ -1000,7 +1000,7 @@ impl App {
     fn set_status_loaded(&mut self) {
         let d = &self.data;
         self.status = format!(
-            "Załadowano: {} podmiotów · {} domen · {} przetargów · {} interakcji ({} ms)",
+            "Loaded: {} entities · {} domains · {} tenders · {} interactions ({} ms)",
             fmt_num(d.counts.podmioty),
             fmt_num(d.counts.domeny),
             fmt_num(d.counts.przetargi),
@@ -1018,7 +1018,7 @@ impl App {
                 self.set_status_loaded();
             }
             Err(e) => {
-                self.status = format!("Błąd odświeżania: {e}");
+                self.status = format!("Reload error: {e}");
                 self.status_kind = 2;
             }
         }
@@ -1394,7 +1394,7 @@ impl App {
                 idx.get(sel).map(|i| {
                     let p = &self.data.podmioty[*i];
                     Modal {
-                        title: format!("{} · {} {} pkt", p.nazwa, p.tier(), p.score),
+                        title: format!("{} · {} {} pts", p.nazwa, p.tier(), p.score),
                         lines: podmiot_detail(o, p),
                         scroll: 0,
                     }
@@ -1416,7 +1416,7 @@ impl App {
                 idx.get(sel).map(|i| {
                     let t = &self.data.przetargi[*i];
                     Modal {
-                        title: format!("Przetarg · {} pkt", t.score),
+                        title: format!("Tender · {} pts", t.score),
                         lines: przetarg_detail(t),
                         scroll: 0,
                     }
@@ -1443,7 +1443,7 @@ impl App {
     fn run_query(&mut self, o: &Ontology) {
         let q = self.query_input.trim().to_string();
         if q.is_empty() {
-            self.query_error = Some("puste zapytanie".into());
+            self.query_error = Some("empty query".into());
             self.query_result.clear();
             return;
         }
@@ -1476,15 +1476,14 @@ impl App {
                         .unwrap_or_default();
                     let n = self.query_result.len();
                     if n == 0 {
-                        self.query_error =
-                            Some(format!("brak publicznych śladów w sieci dla: {name}"));
+                        self.query_error = Some(format!("no public traces found for: {name}"));
                     }
-                    self.status = format!("person: „{name}” → {n} śladów (zapisane w tabeli slad)");
+                    self.status = format!("person: \"{name}\" → {n} traces (saved to slad table)");
                     self.status_kind = if n > 0 { 1 } else { 0 };
                 }
                 Err(e) => {
                     self.query_result.clear();
-                    self.query_error = Some(format!("błąd person: {e}"));
+                    self.query_error = Some(format!("person error: {e}"));
                 }
             }
             return;
@@ -1501,18 +1500,18 @@ impl App {
                         .iter()
                         .map(|it| {
                             let mx = if it["mx"].as_bool().unwrap_or(false) {
-                                format!("MX:{}", it["mx_provider"].as_str().unwrap_or("tak"))
+                                format!("MX:{}", it["mx_provider"].as_str().unwrap_or("yes"))
                             } else {
-                                "brak-MX".into()
+                                "no-MX".into()
                             };
                             let dmarc = if it["dmarc"].is_string() {
                                 "DMARC"
                             } else {
-                                "brak-DMARC"
+                                "no-DMARC"
                             };
                             let https = match it["https"].as_bool() {
                                 Some(true) => "HTTPS",
-                                Some(false) => "brak-HTTPS",
+                                Some(false) => "no-HTTPS",
                                 None => "HTTPS=?",
                             };
                             format!(
@@ -1526,17 +1525,17 @@ impl App {
                     if n == 0 {
                         let why = out["web"]["error"]
                             .as_str()
-                            .map(|e| format!("błąd wyszukiwarki: {e}"))
-                            .unwrap_or_else(|| "brak wyników — spróbuj innej frazy".into());
+                            .map(|e| format!("search engine error: {e}"))
+                            .unwrap_or_else(|| "no results — try another phrase".into());
                         self.query_error = Some(why);
                     }
                     self.reload(o);
-                    self.status = format!("internet: „{phrase}” → {n} domen (zapisane w DB)");
+                    self.status = format!("internet: \"{phrase}\" → {n} domains (saved to DB)");
                     self.status_kind = if n > 0 { 1 } else { 0 };
                 }
                 Err(e) => {
                     self.query_result.clear();
-                    self.query_error = Some(format!("błąd internetu: {e}"));
+                    self.query_error = Some(format!("internet error: {e}"));
                 }
             }
             return;
@@ -1544,7 +1543,7 @@ impl App {
         match query::parse(&q) {
             Ok(parsed) => match query::run(o, &parsed) {
                 Ok(rows) => {
-                    self.status = format!("dQuery: {} wyników", rows.len());
+                    self.status = format!("dQuery: {} results", rows.len());
                     self.status_kind = 1;
                     self.query_result = rows;
                     self.query_error = None;
@@ -1645,7 +1644,7 @@ impl App {
             x += len + 1;
         }
         if self.view != View::Zapytanie {
-            let hint = " : dQuery  ? pomoc  q wyjście ";
+            let hint = " : dQuery  ? help  q quit ";
             if w - x > hint.chars().count() as i32 + 2 {
                 c.put_right(w - 2, 1, hint, DIM, PANEL, false);
             }
@@ -1657,7 +1656,7 @@ impl App {
         let y = c.h as i32 - 1;
         c.fill_style(0, y, w, 1, MUTED, PANEL2, false);
         if self.search_active {
-            c.put(1, y, 10, "Szukaj: ", ACCENT, PANEL2, true);
+            c.put(1, y, 10, "Search: ", ACCENT, PANEL2, true);
             let shown = format!("{}█", self.search);
             let n = c.put(9, y, (w - 40).max(1) as usize, &shown, WHITE, PANEL2, true);
             if w - (9 + n as i32) > 30 {
@@ -1665,7 +1664,7 @@ impl App {
                     10 + n as i32,
                     y,
                     30,
-                    " Enter zatwierdź · Esc wyczyść",
+                    " Enter confirm · Esc clear",
                     MUTED,
                     PANEL2,
                     false,
@@ -1674,18 +1673,16 @@ impl App {
             return;
         }
         let hints = match self.view {
-            View::Pulpit => {
-                " 1-7 widoki · Tab następny · : dQuery · r odśwież · ? pomoc · q wyjście"
-            }
+            View::Pulpit => " 1-7 views · Tab next · : dQuery · r reload · ? help · q quit",
             View::Podmioty => {
-                " ↑↓ wybór · Enter szczegóły · / szukaj · t tier · s sort · c czyść · r · ?"
+                " ↑↓ select · Enter details · / search · t tier · s sort · c clear · r · ?"
             }
-            View::Domeny => " ↑↓ wybór · Enter szczegóły · / szukaj · d filtr · c czyść · r · ?",
-            View::Przetargi => " ↑↓ wybór · Enter szczegóły · / szukaj · s sort · r · ?",
-            View::Interakcje => " ↑↓ wybór · Enter szczegóły · / szukaj · f typ · r · ?",
-            View::Graf => " Tab widoki · 1-7 · r odśwież · : dQuery · ? pomoc · q wyjście",
+            View::Domeny => " ↑↓ select · Enter details · / search · d filter · c clear · r · ?",
+            View::Przetargi => " ↑↓ select · Enter details · / search · s sort · r · ?",
+            View::Interakcje => " ↑↓ select · Enter details · / search · f type · r · ?",
+            View::Graf => " Tab views · 1-7 · r reload · : dQuery · ? help · q quit",
             View::Zapytanie => {
-                " Enter wykonaj · ↑↓ historia · PgUp/PgDn wyniki · Esc czyść/wyjdź · Ctrl+C wyjście"
+                " Enter run · ↑↓ history · PgUp/PgDn results · Esc clear/exit · Ctrl+C quit"
             }
         };
         let status_len = self.status.chars().count() as i32;
@@ -1711,7 +1708,7 @@ impl App {
                 x + 1,
                 y + 1,
                 (w - 2) as usize,
-                "Terminal za mały — powiększ okno.",
+                "Terminal too small — enlarge the window.",
                 MUTED,
                 BG,
                 false,
@@ -1721,27 +1718,27 @@ impl App {
         let cnt = &self.data.counts;
         let cards = [
             (
-                "PODMIOTY",
+                "ENTITIES",
                 fmt_num(cnt.podmioty),
                 format!("HOT {} · WARM {} · COLD {}", cnt.hot, cnt.warm, cnt.cold),
                 ACCENT,
             ),
             (
-                "BRAK DMARC (MX)",
+                "NO DMARC (MX)",
                 fmt_num(cnt.bez_dmarc),
-                format!("z {} domen z MX", cnt.domeny_mx),
+                format!("of {} domains with MX", cnt.domeny_mx),
                 if cnt.bez_dmarc > 0 { RED } else { GREEN },
             ),
             (
-                "MAILE WYSŁANE",
+                "EMAILS SENT",
                 fmt_num(cnt.maile_sent),
-                format!("{} podmiotów · {} odp.", cnt.contacted, cnt.odpowiedzi),
+                format!("{} entities · {} replies", cnt.contacted, cnt.odpowiedzi),
                 GREEN,
             ),
             (
-                "PRZETARGI",
+                "TENDERS",
                 fmt_num(cnt.przetargi),
-                format!("interakcje: {}", cnt.interakcje),
+                format!("interactions: {}", cnt.interakcje),
                 ACCENT2,
             ),
         ];
@@ -1814,7 +1811,7 @@ impl App {
     fn draw_pulpit_left(&self, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         let cnt = &self.data.counts;
         let tiers_h = 7i32.min(h);
-        c.panel(x, y, w, tiers_h, "ROZKŁAD TIERÓW", ACCENT);
+        c.panel(x, y, w, tiers_h, "TIER BREAKDOWN", ACCENT);
         let tiers = [
             ("HOT", cnt.hot, HOT),
             ("WARM", cnt.warm, WARM),
@@ -1865,7 +1862,7 @@ impl App {
                 cur,
                 w,
                 attack_h,
-                &format!("PODATNOŚĆ · HOT BEZ DMARC ({})", self.data.attack.len()),
+                &format!("EXPOSURE · HOT WITHOUT DMARC ({})", self.data.attack.len()),
                 RED,
             );
             for (i, (org, dom)) in self
@@ -1892,7 +1889,7 @@ impl App {
             left_h -= attack_h;
         }
         if left_h >= 4 {
-            c.panel(x, cur, w, left_h, "SEKTORY", ACCENT2);
+            c.panel(x, cur, w, left_h, "SECTORS", ACCENT2);
             let max_n = self
                 .data
                 .sectors
@@ -1930,7 +1927,7 @@ impl App {
                     x + 2,
                     cur + 1,
                     (w - 4).max(0) as usize,
-                    "Brak danych",
+                    "No data",
                     DIM,
                     PANEL,
                     false,
@@ -1941,7 +1938,7 @@ impl App {
 
     fn draw_pulpit_right(&self, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         let top_h = (h / 2).clamp(6, 12).min(h - 5);
-        c.panel(x, y, w, top_h, "TOP LEADY", HOT);
+        c.panel(x, y, w, top_h, "TOP LEADS", HOT);
         let idx = self.podmioty_idx();
         let top_all: Vec<&PodmiotRow> = self.data.podmioty.iter().collect();
         let rows = (top_h - 2).max(0) as usize;
@@ -1965,7 +1962,7 @@ impl App {
                 x + 2,
                 y + 1,
                 (w - 4).max(0) as usize,
-                "Brak podmiotów — zaimportuj dane: scryer-core import seed/leads-demo.json",
+                "No entities — import data: scryer-core import seed/leads-demo.json",
                 MUTED,
                 PANEL,
                 false,
@@ -1977,7 +1974,7 @@ impl App {
         if ev_h < 3 {
             return;
         }
-        c.panel(x, ev_y, w, ev_h, "OSTATNIE ZDARZENIA", ACCENT);
+        c.panel(x, ev_y, w, ev_h, "LATEST EVENTS", ACCENT);
         let rows = (ev_h - 2).max(0) as usize;
         for (i, ev) in self.data.events.iter().take(rows).enumerate() {
             let ry = ev_y + 1 + i as i32;
@@ -1998,7 +1995,7 @@ impl App {
                 x + 2,
                 ev_y + 1,
                 (w - 4).max(0) as usize,
-                "Brak zdarzeń",
+                "No events",
                 DIM,
                 PANEL,
                 false,
@@ -2012,16 +2009,16 @@ impl App {
         let idx = self.podmioty_idx();
         let vi = View::Podmioty.idx();
         let total = self.data.podmioty.len();
-        let tier_lbl = ["WSZYSTKIE", "HOT", "WARM", "COLD"][self.tier_filter as usize];
-        let sort_lbl = ["SCORE", "POP", "NAZWA", "MAILE"][self.sort as usize];
+        let tier_lbl = ["ALL", "HOT", "WARM", "COLD"][self.tier_filter as usize];
+        let sort_lbl = ["SCORE", "POP", "NAME", "MAILE"][self.sort as usize];
         let chips = vec![
             (format!("Tier: {tier_lbl} (t)"), tier_color(tier_lbl)),
             (format!("Sort: {sort_lbl} (s)"), ACCENT2),
             (
                 if self.search.is_empty() {
-                    "Szukaj: — (/)".to_string()
+                    "Search: — (/)".to_string()
                 } else {
-                    format!("Szukaj: {} (/)", self.search)
+                    format!("Search: {} (/)", self.search)
                 },
                 ACCENT,
             ),
@@ -2040,7 +2037,7 @@ impl App {
         let off = self.off[vi];
         let sel = self.sel[vi].min(idx.len().saturating_sub(1));
 
-        c.panel(x, pan_y, list_w, pan_h, "PODMIOTY", ACCENT);
+        c.panel(x, pan_y, list_w, pan_h, "ENTITIES", ACCENT);
         let usable = (list_w - 2).max(10) as usize;
         let narrow = usable < 74;
         let mut cols = vec![
@@ -2060,7 +2057,7 @@ impl App {
                 right: false,
             },
             Col {
-                title: "NAZWA",
+                title: "NAME",
                 w: 10,
                 right: false,
             },
@@ -2069,12 +2066,12 @@ impl App {
         let mut tail: Vec<Col> = Vec::new();
         if !narrow {
             tail.push(Col {
-                title: "SEKTOR",
+                title: "SECTOR",
                 w: 13,
                 right: false,
             });
             tail.push(Col {
-                title: "MIASTO",
+                title: "CITY",
                 w: 14,
                 right: false,
             });
@@ -2114,7 +2111,7 @@ impl App {
                 x + 2,
                 row_y0,
                 (list_w - 4).max(0) as usize,
-                "Brak wyników — zmień filtr (c czyści) lub zaimportuj dane",
+                "No results — change the filter (c clears) or import data",
                 MUTED,
                 PANEL,
                 false,
@@ -2157,7 +2154,7 @@ impl App {
         if wide {
             let dx = x + list_w + 1;
             let dw = w - list_w - 1;
-            c.panel(dx, pan_y, dw, pan_h, "SZCZEGÓŁY", BORDER);
+            c.panel(dx, pan_y, dw, pan_h, "DETAILS", BORDER);
             if let Some(&ri) = idx.get(sel) {
                 let p = &self.data.podmioty[ri];
                 let lines = podmiot_detail(o, p);
@@ -2172,19 +2169,19 @@ impl App {
         let idx = self.domeny_idx();
         let vi = View::Domeny.idx();
         let total = self.data.domeny.len();
-        let f_lbl = ["WSZYSTKIE", "BRAK DMARC", "BRAK SPF", "BRAK MX"][self.dom_filter as usize];
+        let f_lbl = ["ALL", "NO DMARC", "NO SPF", "NO MX"][self.dom_filter as usize];
         let f_col = match self.dom_filter {
             1 | 2 => RED,
             3 => AMBER,
             _ => ACCENT,
         };
         let chips = vec![
-            (format!("Filtr: {f_lbl} (d)"), f_col),
+            (format!("Filter: {f_lbl} (d)"), f_col),
             (
                 if self.search.is_empty() {
-                    "Szukaj: — (/)".to_string()
+                    "Search: — (/)".to_string()
                 } else {
-                    format!("Szukaj: {} (/)", self.search)
+                    format!("Search: {} (/)", self.search)
                 },
                 ACCENT,
             ),
@@ -2203,7 +2200,7 @@ impl App {
         let off = self.off[vi];
         let sel = self.sel[vi].min(idx.len().saturating_sub(1));
 
-        c.panel(x, pan_y, list_w, pan_h, "DOMENY", ACCENT);
+        c.panel(x, pan_y, list_w, pan_h, "DOMAINS", ACCENT);
         let usable = (list_w - 2).max(10) as usize;
         let narrow = usable < 72;
         let mut tail: Vec<Col> = vec![
@@ -2247,7 +2244,7 @@ impl App {
                 right: false,
             },
             Col {
-                title: "PODMIOT",
+                title: "ENTITY",
                 w: pod_w,
                 right: false,
             },
@@ -2266,7 +2263,7 @@ impl App {
                 x + 2,
                 row_y0,
                 (list_w - 4).max(0) as usize,
-                "Brak wyników — zmień filtr (c czyści)",
+                "No results — change the filter (c clears)",
                 MUTED,
                 PANEL,
                 false,
@@ -2283,13 +2280,13 @@ impl App {
             );
             let spf_ok = !d.spf.trim().is_empty();
             let spf = Txt::new(
-                if spf_ok { "✓" } else { "brak" },
+                if spf_ok { "✓" } else { "none" },
                 if spf_ok { GREEN } else { AMBER },
                 false,
             );
             let dm_ok = !d.dmarc.trim().is_empty();
             let dmarc = Txt::new(
-                if dm_ok { "✓" } else { "BRAK" },
+                if dm_ok { "✓" } else { "NONE" },
                 if dm_ok { GREEN } else { RED },
                 true,
             );
@@ -2319,7 +2316,7 @@ impl App {
         if wide {
             let dx = x + list_w + 1;
             let dw = w - list_w - 1;
-            c.panel(dx, pan_y, dw, pan_h, "SZCZEGÓŁY", BORDER);
+            c.panel(dx, pan_y, dw, pan_h, "DETAILS", BORDER);
             if let Some(&ri) = idx.get(sel) {
                 let d = &self.data.domeny[ri];
                 let lines = domena_detail(o, &self.data, d);
@@ -2338,9 +2335,9 @@ impl App {
             (format!("Sort: {sort_lbl} (s)"), ACCENT2),
             (
                 if self.search.is_empty() {
-                    "Szukaj: — (/)".to_string()
+                    "Search: — (/)".to_string()
                 } else {
-                    format!("Szukaj: {} (/)", self.search)
+                    format!("Search: {} (/)", self.search)
                 },
                 ACCENT,
             ),
@@ -2363,7 +2360,7 @@ impl App {
         self.ensure_visible(idx.len());
         let off = self.off[vi];
         let sel = self.sel[vi].min(idx.len().saturating_sub(1));
-        c.panel(x, pan_y, w, pan_h, "PRZETARGI (BZP)", ACCENT);
+        c.panel(x, pan_y, w, pan_h, "TENDERS (BZP)", ACCENT);
         let usable = (w - 2).max(10) as usize;
         let narrow = usable < 86;
         let mut tail: Vec<Col> = Vec::new();
@@ -2406,7 +2403,7 @@ impl App {
                 right: false,
             },
             Col {
-                title: "TYTUŁ",
+                title: "TITLE",
                 w: tytul_w,
                 right: false,
             },
@@ -2430,7 +2427,7 @@ impl App {
                 x + 2,
                 row_y0,
                 (w - 4).max(0) as usize,
-                "Brak przetargów — zaimportuj dane BZP/briefs",
+                "No tenders — import BZP/briefs data",
                 MUTED,
                 PANEL,
                 false,
@@ -2468,15 +2465,14 @@ impl App {
     fn draw_interakcje(&mut self, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         let idx = self.interakcje_idx();
         let vi = View::Interakcje.idx();
-        let f_lbl =
-            ["WSZYSTKIE", "email_sent", "email_recv", "notatka"][self.inter_filter as usize];
+        let f_lbl = ["ALL", "email_sent", "email_recv", "notatka"][self.inter_filter as usize];
         let chips = vec![
             (format!("Typ: {f_lbl} (f)"), ACCENT2),
             (
                 if self.search.is_empty() {
-                    "Szukaj: — (/)".to_string()
+                    "Search: — (/)".to_string()
                 } else {
-                    format!("Szukaj: {} (/)", self.search)
+                    format!("Search: {} (/)", self.search)
                 },
                 ACCENT,
             ),
@@ -2499,7 +2495,7 @@ impl App {
         self.ensure_visible(idx.len());
         let off = self.off[vi];
         let sel = self.sel[vi].min(idx.len().saturating_sub(1));
-        c.panel(x, pan_y, w, pan_h, "INTERAKCJE · TIMELINE", ACCENT);
+        c.panel(x, pan_y, w, pan_h, "INTERACTIONS · TIMELINE", ACCENT);
         let usable = (w - 2).max(10) as usize;
         let narrow = usable < 90;
         let fixed = 1 + 1 + 16 + 1 + 12 + 1 + 8 + 1; // kursor, data, typ, wynik
@@ -2525,12 +2521,12 @@ impl App {
                 right: false,
             },
             Col {
-                title: "PODMIOT",
+                title: "ENTITY",
                 w: 20,
                 right: false,
             },
             Col {
-                title: "WYNIK",
+                title: "RESULT",
                 w: 8,
                 right: false,
             },
@@ -2565,7 +2561,7 @@ impl App {
                 x + 2,
                 row_y0,
                 (w - 4).max(0) as usize,
-                "Brak interakcji",
+                "No interactions",
                 MUTED,
                 PANEL,
                 false,
@@ -2608,10 +2604,10 @@ impl App {
             return;
         }
         let stats = [
-            ("WĘZŁY", g.nodes.to_string(), ACCENT),
-            ("KRAWĘDZIE", g.edges.to_string(), ACCENT2),
+            ("NODES", g.nodes.to_string(), ACCENT),
+            ("EDGES", g.edges.to_string(), ACCENT2),
             ("KOMPONENTY", g.components.to_string(), TEXT),
-            ("NAJWIĘKSZY", g.largest.to_string(), TEXT),
+            ("LARGEST", g.largest.to_string(), TEXT),
             (
                 "MOSTY",
                 g.bridges.len().to_string(),
@@ -2664,22 +2660,15 @@ impl App {
         // podpowiedzi / gramatyka
         let hint_h = 9i32.min(h / 3);
         if hint_h >= 4 {
-            c.panel(
-                x,
-                y,
-                w,
-                hint_h,
-                "JĘZYK ZAPYTAŃ DECYZYJNYCH (dQuery)",
-                ACCENT2,
-            );
+            c.panel(x, y, w, hint_h, "DECISION QUERY LANGUAGE (dQuery)", ACCENT2);
             let hints = [
-                "podmioty[tier=HOT] domeny[dmarc=brak] limit 20",
-                "domeny[dmarc=brak,spf=brak] limit 30",
-                "przetargi[cpv=72*,status=nowy] limit 20",
-                "podmioty[sektor=wodociagi] !interakcje[email_sent,since=30d]",
-                "interakcje[typ=email_sent,since=7d] limit 50",
-                "internet wodociagi szczecin — szukaj w sieci (DDG/Bing + DNS/WWW → DB)",
-                "person Jan Kowalski — publiczne ślady osoby (web + baza)",
+                "entities[tier=HOT] domains[dmarc=none] limit 20",
+                "domains[dmarc=none,spf=none] limit 30",
+                "tenders[cpv=72*,status=nowy] limit 20",
+                "entities[sector=wodociagi] !interactions[email_sent,since=30d]",
+                "interactions[type=email_sent,since=7d] limit 50",
+                "internet wodociagi szczecin — web search (DDG/Bing + DNS/WWW → DB)",
+                "person Jan Kowalski — public traces of a person (web + local DB)",
             ];
             for (i, htxt) in hints.iter().take((hint_h - 2).max(0) as usize).enumerate() {
                 c.put(
@@ -2700,17 +2689,17 @@ impl App {
                 x + 1,
                 in_y,
                 (w - 2) as usize,
-                "Za mały terminal",
+                "Terminal too small",
                 MUTED,
                 BG,
                 false,
             );
             return;
         }
-        c.panel(x, in_y, w, in_h, "ZAPYTANIE", ACCENT);
+        c.panel(x, in_y, w, in_h, "QUERY", ACCENT);
         c.put(x + 2, in_y + 1, 2, "❯", ACCENT, PANEL, true);
         let shown = if self.query_input.is_empty() {
-            "wpisz zapytanie i naciśnij Enter…".to_string()
+            "type a query and press Enter…".to_string()
         } else {
             self.query_input.clone()
         };
@@ -2738,7 +2727,7 @@ impl App {
             return;
         }
         if let Some(err) = &self.query_error {
-            c.panel(x, res_y, w, res_h, "BŁĄD ZAPYTANIA", RED);
+            c.panel(x, res_y, w, res_h, "QUERY ERROR", RED);
             c.put(
                 x + 2,
                 res_y + 1,
@@ -2755,7 +2744,7 @@ impl App {
             res_y,
             w,
             res_h,
-            &format!("WYNIKI ({})", self.query_result.len()),
+            &format!("RESULTS ({})", self.query_result.len()),
             ACCENT,
         );
         let rows = (res_h - 2).max(0) as usize;
@@ -2766,7 +2755,7 @@ impl App {
                 x + 2,
                 res_y + 1,
                 (w - 4).max(0) as usize,
-                "Brak wyników — wpisz zapytanie powyżej i naciśnij Enter",
+                "No results — type a query above and press Enter",
                 MUTED,
                 PANEL,
                 false,
@@ -2992,11 +2981,7 @@ fn draw_modal(c: &mut Canvas, m: &Modal) {
             l.bold,
         );
     }
-    let hint = format!(
-        " ↑↓ przewijanie {}/{} · Esc zamknij ",
-        scroll + 1,
-        max_scroll + 1
-    );
+    let hint = format!(" ↑↓ scroll {}/{} · Esc close ", scroll + 1, max_scroll + 1);
     let hl = hint.chars().count() as i32;
     if cw > hl + 4 {
         c.put(
@@ -3020,13 +3005,13 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
     let mut out =
         vec![
             ln(
-                format!("{}  ·  {} ({} pkt)", p.nazwa, p.tier(), p.score),
+                format!("{}  ·  {} ({} pts)", p.nazwa, p.tier(), p.score),
                 tcol,
                 true,
             ),
             ln(
                 format!(
-                    "NIP: {}   |   sektor: {}   |   KSC: {}",
+                    "NIP: {}   |   sector: {}   |   KSC: {}",
                     if p.nip.is_empty() { "—" } else { &p.nip },
                     if p.sektor.is_empty() {
                         "—"
@@ -3040,7 +3025,7 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
             ),
             ln(
                 format!(
-                "Miasto: {} ({})   |   POP: {}   |   domeny: {}   |   osoby: {}   |   maile: {}",
+                "City: {} ({})   |   POP: {}   |   domains: {}   |   people: {}   |   emails: {}",
                 if p.miasto.is_empty() { "—" } else { &p.miasto },
                 if p.wojewodztwo.is_empty() { "—" } else { &p.wojewodztwo },
                 fmt_num(p.pop),
@@ -3069,7 +3054,7 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
     }
     let c = o.conn();
     out.push(ln("", TEXT, false));
-    out.push(ln(format!("▸ DOMENY ({})", p.domeny_n), ACCENT, true));
+    out.push(ln(format!("▸ DOMAINS ({})", p.domeny_n), ACCENT, true));
     if let Ok(mut st) = c.prepare(
         "SELECT nazwa, COALESCE(mx,0), COALESCE(spf,''), COALESCE(dmarc,''), COALESCE(mx_provider,'')
          FROM domena WHERE podmiot_id=?1 ORDER BY nazwa",
@@ -3091,8 +3076,8 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
                     format!(
                         "    MX: {}  ·  SPF: {}  ·  DMARC: {}  ·  {}",
                         if mx { "✓" } else { "—" },
-                        if spf.trim().is_empty() { "brak" } else { &spf },
-                        if dmarc.trim().is_empty() { "BRAK" } else { &dmarc },
+                        if spf.trim().is_empty() { "none" } else { &spf },
+                        if dmarc.trim().is_empty() { "NONE" } else { &dmarc },
                         if prov.is_empty() { "—" } else { &prov }
                     ),
                     if dmarc.trim().is_empty() { RED } else { MUTED },
@@ -3100,12 +3085,12 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
                 ));
             }
             if !any {
-                out.push(ln("  brak domen", DIM, false));
+                out.push(ln("  no domains", DIM, false));
             }
         }
     }
     out.push(ln("", TEXT, false));
-    out.push(ln(format!("▸ OSOBY ({})", p.osoby_n), ACCENT, true));
+    out.push(ln(format!("▸ PEOPLE ({})", p.osoby_n), ACCENT, true));
     if let Ok(mut st) =
         c.prepare("SELECT email, COALESCE(rola,'') FROM osoba WHERE podmiot_id=?1 ORDER BY email")
     {
@@ -3124,12 +3109,12 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
                 ));
             }
             if !any {
-                out.push(ln("  brak kontaktów", DIM, false));
+                out.push(ln("  no contacts", DIM, false));
             }
         }
     }
     out.push(ln("", TEXT, false));
-    out.push(ln("▸ INTERAKCJE (ostatnie 12)", ACCENT, true));
+    out.push(ln("▸ INTERACTIONS (last 12)", ACCENT, true));
     if let Ok(mut st) = c.prepare(
         "SELECT ts, COALESCE(typ,''), COALESCE(email,''), COALESCE(temat,''), COALESCE(wynik,'-')
          FROM interakcja WHERE podmiot_id=?1 ORDER BY ts DESC, id DESC LIMIT 12",
@@ -3160,14 +3145,14 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
                 ));
             }
             if !any {
-                out.push(ln("  brak interakcji", DIM, false));
+                out.push(ln("  no interactions", DIM, false));
             }
         }
     }
     out.push(ln("", TEXT, false));
-    out.push(ln(format!("▸ SYGNAŁY ({})", sygnaly.len()), ACCENT, true));
+    out.push(ln(format!("▸ SIGNALS ({})", sygnaly.len()), ACCENT, true));
     if sygnaly.is_empty() {
-        out.push(ln("  brak sygnałów", DIM, false));
+        out.push(ln("  no signals", DIM, false));
     } else {
         for (ts, typ, host, score, powody) in sygnaly {
             out.push(ln(
@@ -3185,9 +3170,9 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
         }
     }
     out.push(ln("", TEXT, false));
-    out.push(ln(format!("▸ NOTATKI ({})", notatki.len()), ACCENT, true));
+    out.push(ln(format!("▸ NOTES ({})", notatki.len()), ACCENT, true));
     if notatki.is_empty() {
-        out.push(ln("  brak notatek", DIM, false));
+        out.push(ln("  no notes", DIM, false));
     } else {
         for (ts, autor, tresc) in notatki {
             out.push(ln(
@@ -3212,7 +3197,7 @@ fn domena_detail(o: &Ontology, data: &Data, d: &DomenaRow) -> Vec<Line> {
         ln(d.nazwa.as_str(), WHITE, true),
         ln(
             format!(
-                "Podmiot: {} (#{})",
+                "Entity: {} (#{})",
                 if d.podmiot.is_empty() {
                     "—"
                 } else {
@@ -3226,9 +3211,9 @@ fn domena_detail(o: &Ontology, data: &Data, d: &DomenaRow) -> Vec<Line> {
         ln(
             format!(
                 "MX: {}   ·   SPF: {}   ·   DMARC: {}   ·   provider: {}",
-                if d.mx { "✓" } else { "BRAK" },
-                if spf_ok { &d.spf } else { "brak" },
-                if dm_ok { d.dmarc.as_str() } else { "BRAK" },
+                if d.mx { "✓" } else { "NONE" },
+                if spf_ok { &d.spf } else { "none" },
+                if dm_ok { d.dmarc.as_str() } else { "NONE" },
                 if d.provider.is_empty() {
                     "—"
                 } else {
@@ -3244,7 +3229,7 @@ fn domena_detail(o: &Ontology, data: &Data, d: &DomenaRow) -> Vec<Line> {
             false,
         ),
         ln("", TEXT, false),
-        ln("▸ WSKAŹNIKI INFRASTRUKTURY", ACCENT, true),
+        ln("▸ INFRASTRUCTURE INDICATORS", ACCENT, true),
     ];
     let c = o.conn();
     if let Ok(mut st) =
@@ -3257,19 +3242,15 @@ fn domena_detail(o: &Ontology, data: &Data, d: &DomenaRow) -> Vec<Line> {
                 out.push(ln(format!("  {typ}: {wartosc}"), TEXT, false));
             }
             if !any {
-                out.push(ln(
-                    "  brak zapisanych wskaźników (uruchom recon-db)",
-                    DIM,
-                    false,
-                ));
+                out.push(ln("  no saved indicators (run recon-db)", DIM, false));
             }
         }
     }
     if let Some(p) = data.podmioty.iter().find(|p| p.id == d.podmiot_id) {
         out.push(ln("", TEXT, false));
-        out.push(ln("▸ PODMIOT", ACCENT, true));
+        out.push(ln("▸ ENTITY", ACCENT, true));
         out.push(ln(
-            format!("  {} · {} pkt · {}", p.nazwa, p.score, p.tier()),
+            format!("  {} · {} pts · {}", p.nazwa, p.score, p.tier()),
             tier_color(p.tier()),
             true,
         ));
@@ -3300,11 +3281,7 @@ fn przetarg_detail(t: &PrzetargRow) -> Vec<Line> {
     let col = tier_color(tier);
     let mut out = vec![
         ln(t.tytul.as_str(), WHITE, true),
-        ln(
-            format!("Dopasowanie: {} pkt  ·  {}", t.score, tier),
-            col,
-            true,
-        ),
+        ln(format!("Match: {} pts  ·  {}", t.score, tier), col, true),
         ln(
             format!(
                 "Organizator: {}",
@@ -3362,7 +3339,7 @@ fn inter_detail(it: &InterRow) -> Vec<Line> {
         ),
         ln(
             format!(
-                "Typ: {}  ·  kierunek: {}  ·  wynik: {}",
+                "Type: {}  ·  direction: {}  ·  result: {}",
                 it.typ, it.kierunek, it.wynik
             ),
             col,
@@ -3371,7 +3348,7 @@ fn inter_detail(it: &InterRow) -> Vec<Line> {
         ln(format!("Email: {}", it.email), TEXT, false),
         ln(
             format!(
-                "Podmiot: {}",
+                "Entity: {}",
                 if it.podmiot.is_empty() {
                     "—"
                 } else {
@@ -3402,113 +3379,113 @@ fn inter_detail(it: &InterRow) -> Vec<Line> {
 
 fn help_modal() -> Modal {
     let lines = vec![
-        ln("NAWIGACJA", ACCENT, true),
-        ln("  1-7 · Tab / Shift+Tab    przełącz widok", TEXT, false),
+        ln("NAVIGATION", ACCENT, true),
+        ln("  1-7 · Tab / Shift+Tab    switch view", TEXT, false),
         ln(
-            "  ↑ ↓ / j k / PgUp PgDn     wybór i przewijanie listy",
+            "  ↑ ↓ / j k / PgUp PgDn     select and scroll the list",
             TEXT,
             false,
         ),
         ln(
-            "  Home/End (g/G)            początek / koniec listy",
+            "  Home/End (g/G)            start / end of list",
             TEXT,
             false,
         ),
         ln(
-            "  Enter                      szczegóły zaznaczonego obiektu",
+            "  Enter                      details of the selected item",
             TEXT,
             false,
         ),
         ln(
-            "  /                          szukaj (filtruje bieżącą listę, Esc czyści)",
+            "  /                          search (filters current list, Esc clears)",
             TEXT,
             false,
         ),
         ln(
-            "  :                          widok zapytań dQuery",
+            "  :                          dQuery view",
             TEXT,
             false,
         ),
         ln(
-            "  i                          internet: wpisz frazę i Enter (DDG/Bing + DNS/WWW → baza)",
+            "  i                          internet: type a phrase and Enter (DDG/Bing + DNS/WWW → DB)",
             TEXT,
             false,
         ),
         ln(
-            "  person <imię nazwisko>     publiczne ślady osoby (web + lokalna baza → slad)",
+            "  person <first last>        public traces of a person (web + local DB → slad)",
             TEXT,
             false,
         ),
         ln(
-            "  r                          odśwież dane z lokalnej bazy",
+            "  r                          reload data from local database",
             TEXT,
             false,
         ),
-        ln("  ?                          ta pomoc", TEXT, false),
-        ln("  q / Ctrl+C                 wyjście", TEXT, false),
+        ln("  ?                          this help", TEXT, false),
+        ln("  q / Ctrl+C                 quit", TEXT, false),
         ln("", TEXT, false),
-        ln("FILTRY WIDOKÓW", ACCENT, true),
+        ln("VIEW FILTERS", ACCENT, true),
         ln(
-            "  Podmioty:   t = tier (WSZYSTKIE → HOT → WARM → COLD), s = sort",
+            "  Entities:   t = tier (ALL → HOT → WARM → COLD), s = sort",
             TEXT,
             false,
         ),
-        ln("              (SCORE → POP → NAZWA → MAILE)", TEXT, false),
+        ln("              (SCORE → POP → NAME → EMAILS)", TEXT, false),
         ln(
-            "  Domeny:     d = filtr (WSZYSTKIE → BRAK DMARC → BRAK SPF → BRAK MX)",
+            "  Domains:    d = filter (ALL → NO DMARC → NO SPF → NO MX)",
             TEXT,
             false,
         ),
-        ln("  Przetargi:  s = sort (SCORE → DEADLINE)", TEXT, false),
+        ln("  Tenders:    s = sort (SCORE → DEADLINE)", TEXT, false),
         ln(
-            "  Interakcje: f = typ (WSZYSTKIE → email_sent → email_recv → notatka)",
+            "  Interactions: f = type (ALL → email_sent → email_recv → notatka)",
             TEXT,
             false,
         ),
         ln(
-            "  c           czyści filtry i wyszukiwanie w bieżącym widoku",
+            "  c           clear filters and search in the current view",
             TEXT,
             false,
         ),
         ln("", TEXT, false),
-        ln("ZAPYTANIA (dQuery) — lokalna baza, zero LLM", ACCENT2, true),
+        ln("QUERIES (dQuery) — local database, no LLM", ACCENT2, true),
         ln(
-            "  podmioty[tier=HOT] domeny[dmarc=brak] limit 20",
+            "  entities[tier=HOT] domains[dmarc=none] limit 20",
             TEXT,
             false,
         ),
-        ln("  domeny[dmarc=brak,spf=brak] limit 30", TEXT, false),
-        ln("  przetargi[cpv=72*,status=nowy] limit 20", TEXT, false),
+        ln("  domains[dmarc=none,spf=none] limit 30", TEXT, false),
+        ln("  tenders[cpv=72*,status=nowy] limit 20", TEXT, false),
         ln(
-            "  interakcje[typ=email_sent,since=7d] limit 50",
+            "  interactions[type=email_sent,since=7d] limit 50",
             TEXT,
             false,
         ),
         ln(
-            "  Człony łączą się AND; prefiks ! lub - = negacja (bez powiązanego obiektu).",
+            "  Terms combine with AND; prefix ! or - = negation (no linked object).",
             MUTED,
             false,
         ),
         ln("", TEXT, false),
-        ln("DANE", ACCENT, true),
+        ln("DATA", ACCENT, true),
         ln(
-            "  Wszystko czyta lokalny plik SQLite (SCRYER_DB, domyślnie",
+            "  Everything reads the local SQLite file (SCRYER_DB, default",
             TEXT,
             false,
         ),
         ln(
-            "  ~/.local/share/scryer/session.db). Import: scryer-core import <plik.json>.",
+            "  ~/.local/share/scryer/session.db). Import: scryer-core import <file.json>.",
             TEXT,
             false,
         ),
         ln(
-            "  Skróty: --dump wypisuje klatkę tekstową, --view wybiera widok, --size WxH.",
+            "  Flags: --dump prints a text frame, --view selects a view, --size WxH.",
             MUTED,
             false,
         ),
     ];
     Modal {
-        title: "POMOC · SCRYER TUI".into(),
+        title: "HELP · SCRYER TUI".into(),
         lines,
         scroll: 0,
     }
@@ -3529,7 +3506,7 @@ fn draw_hubs(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, g: &GraphData) {
             x + 2,
             y + 1,
             (w - 4).max(0) as usize,
-            "Brak wspólnej infrastruktury (wymaga recon-db)",
+            "No shared infrastructure (requires recon-db)",
             MUTED,
             PANEL,
             false,
@@ -3578,7 +3555,7 @@ fn draw_bridges(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, g: &GraphData) {
             x + 2,
             y + 1,
             (w - 4).max(0) as usize,
-            "Brak mostów — graf spójny lub puste dane",
+            "No bridges — graph is connected or data is empty",
             GREEN,
             PANEL,
             false,
@@ -3620,7 +3597,7 @@ pub fn dump(db: &Path, view: &str, size: &str) -> Result<String, String> {
 /// Uruchom interaktywny TUI na lokalnej bazie.
 pub fn run(db: &Path) -> Result<(), String> {
     if !io::stdout().is_terminal() {
-        return Err("TUI wymaga terminala. Podgląd tekstowy: scryer-core tui --dump".into());
+        return Err("TUI requires a terminal. Text preview: scryer-core tui --dump".into());
     }
     let onto = Ontology::open(db).map_err(|e| format!("otwarcie bazy {}: {e}", db.display()))?;
     onto.register_sql_functions();
@@ -3724,10 +3701,10 @@ mod tests {
         let mut app = App::new(&o, Path::new(":memory:")).unwrap();
         let plain = app.render(&o, 120, 40).to_plain();
         assert!(plain.contains("SCRYER"));
-        assert!(plain.contains("PODMIOTY"));
-        assert!(plain.contains("TOP LEADY"));
+        assert!(plain.contains("ENTITIES"));
+        assert!(plain.contains("TOP LEADS"));
         assert!(plain.contains("ZWiK Police"));
-        assert!(plain.contains("ROZKŁAD TIERÓW"));
+        assert!(plain.contains("TIER BREAKDOWN"));
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub fn validate(l: &Lead) -> Result<(), String> {
         return Err(format!("{e}: email bez '@'"));
     };
     if dom.is_empty() || !dom.contains('.') {
-        return Err(format!("{e}: email z bezużyteczną domeną"));
+        return Err(format!("{e}: email with a useless domain"));
     }
     Ok(())
 }

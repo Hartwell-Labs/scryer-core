@@ -152,13 +152,13 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
     println!(
         "  auth: {}",
         if auth_token().is_some() {
-            "WŁĄCZONA (SCRYER_TOKEN) — /api/* wymaga Authorization: Bearer"
+            "ENABLED (SCRYER_TOKEN) — /api/* requires Authorization: Bearer"
         } else {
-            "WYŁĄCZONA — ustaw SCRYER_TOKEN, by chronić API (obowiązkowe przy SCRYER_HOST=0.0.0.0)"
+            "DISABLED — set SCRYER_TOKEN to protect the API (required with SCRYER_HOST=0.0.0.0)"
         }
     );
     println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/search /api/notatka /api/sygnaly /api/talus/events /api/tenders /api/graph /api/graph/stats /api/graph/bridges /api/graph/path /api/timeline /api/ai /api/discover /api/attack-surface");
-    println!("  dashboard: scryer-core tui  (terminalowy, lokalna baza)");
+    println!("  dashboard: scryer-core tui  (terminal, local database)");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
 
@@ -369,7 +369,7 @@ async fn api_podmiot(State(s): State<S>, AxPath(id): AxPath<i64>) -> ApiResult {
                 }))
             },
         )
-        .map_err(|_| AppError(StatusCode::NOT_FOUND, format!("podmiot {id}: brak")))?;
+        .map_err(|_| AppError(StatusCode::NOT_FOUND, format!("entity {id}: not found")))?;
 
     let doms: Vec<Value> = {
         let mut st = c
@@ -485,7 +485,7 @@ struct NotatkaBody {
 
 async fn api_notatka(State(s): State<S>, Json(body): Json<NotatkaBody>) -> ApiResult {
     if body.tresc.trim().is_empty() {
-        return Err(err400("pusta treść notatki"));
+        return Err(err400("empty note text"));
     }
     let onto = lock_onto(&s);
     let exists: bool = onto
@@ -499,7 +499,7 @@ async fn api_notatka(State(s): State<S>, Json(body): Json<NotatkaBody>) -> ApiRe
     if !exists {
         return Err(AppError(
             StatusCode::NOT_FOUND,
-            format!("podmiot {}: brak", body.podmiot_id),
+            format!("entity {}: not found", body.podmiot_id),
         ));
     }
     let autor = body.autor.unwrap_or_else(|| "api".into());
@@ -565,7 +565,7 @@ struct SearchQ {
 
 async fn api_search(State(s): State<S>, Query(params): Query<SearchQ>) -> ApiResult {
     if params.q.trim().is_empty() {
-        return Err(err400("puste q"));
+        return Err(err400("empty q"));
     }
     let limit = params.limit.clamp(1, 200) as usize;
     let onto = lock_onto(&s);
@@ -825,7 +825,7 @@ async fn api_ai(State(s): State<S>, Json(body): Json<AiBody>) -> ApiResult {
     if !is_external && !local_worth && !force_internet && !internet_worth {
         return Err(AppError(
             StatusCode::BAD_REQUEST,
-            "nie rozumiem zapytania — spróbuj: 'wodociągi bez kontaktu', 'hot bez dmarc', 'recon <domena>', 'internet <firma>'".to_string(),
+            "query not understood — try: 'water utilities without contact', 'hot without dmarc', 'recon <domain>', 'internet <company>'".to_string(),
         ));
     }
 
@@ -895,7 +895,7 @@ async fn api_ai(State(s): State<S>, Json(body): Json<AiBody>) -> ApiResult {
         let db = DB_PATH
             .get()
             .cloned()
-            .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "brak ścieżki DB".into()))?;
+            .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "missing DB path".into()))?;
         // OSINT w tle — osobne połączenie, nie trzymamy Mutexa podczas sieci
         let int_res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
             let onto = crate::ontology::Ontology::open(&db).map_err(|e| e.to_string())?;
@@ -909,7 +909,7 @@ async fn api_ai(State(s): State<S>, Json(body): Json<AiBody>) -> ApiResult {
             "ai",
             "internet",
             &format!(
-                "{} → {} wyników",
+                "{} → {} results",
                 body.q,
                 int_res["count"].as_i64().unwrap_or(0)
             ),
@@ -931,7 +931,7 @@ async fn api_ai(State(s): State<S>, Json(body): Json<AiBody>) -> ApiResult {
         (None, Some(i)) => Ok(Json(i)),
         (None, None) => Err(AppError(
             StatusCode::BAD_REQUEST,
-            "nie rozumiem zapytania — spróbuj: 'wodociągi bez kontaktu', 'internet <firma>', 'recon <domena>'".to_string(),
+            "query not understood — try: 'water utilities without contact', 'internet <company>', 'recon <domain>'".to_string(),
         )),
     }
 }
@@ -981,7 +981,7 @@ async fn run_external_recon(query: &str) -> Result<serde_json::Value, AppError> 
     let db = DB_PATH
         .get()
         .cloned()
-        .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "brak ścieżki DB".into()))?;
+        .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "missing DB path".into()))?;
     tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let onto = crate::ontology::Ontology::open(&db).map_err(|e| e.to_string())?;
         onto.register_sql_functions();
@@ -1023,7 +1023,7 @@ async fn api_discover(State(s): State<S>, Json(body): Json<DiscoverBody>) -> Api
     let db = DB_PATH
         .get()
         .cloned()
-        .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "brak ścieżki DB".into()))?;
+        .ok_or_else(|| AppError(StatusCode::INTERNAL_SERVER_ERROR, "missing DB path".into()))?;
 
     // sieciowe wołania poza async-ctx: osobne połączenie + spawn_blocking;
     // serwer ma Mutex na głównym conn — discovery pisze przez własny handle

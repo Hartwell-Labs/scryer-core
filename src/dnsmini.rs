@@ -79,8 +79,8 @@ impl std::fmt::Display for DnsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DnsError::Io(e) => write!(f, "dns io: {e}"),
-            DnsError::Truncated => write!(f, "dns: odpowiedź ucięta"),
-            DnsError::BadPointer => write!(f, "dns: błędny wskaźnik kompresji (pętla)"),
+            DnsError::Truncated => write!(f, "dns: response truncated"),
+            DnsError::BadPointer => write!(f, "dns: bad compression pointer (loop)"),
         }
     }
 }

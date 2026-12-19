@@ -45,30 +45,30 @@ fn main() {
         Some("report") => println!("{}", send::report("outbox.jsonl")),
         Some("demo") => cmd_demo(),
         _ => {
-            eprintln!("użycie:");
-            eprintln!("  scryer-core score <leads.json> [--json]      (SCRYER_OUT=plik.csv|json, SCRYER_DNS=serwer)");
-            eprintln!("  scryer-core briefs <leads.json> <katalog>    (SCRYER_DNS=serwer, SCRYER_DNS_WORKERS=8)");
-            eprintln!("  scryer-core audit <leads.json>               (równoległy DNS-audit → JSON; SCRYER_OUT, SCRYER_DNS_WORKERS)");
-            eprintln!("  scryer-core send <leads.json>                (DRY-RUN domyślnie; SCRYER_CONFIRM=yes = wyślij;");
-            eprintln!("                  SCRYER_RESEND_KEY=klucz, SCRYER_FROM=adres, SCRYER_DAILY_LIMIT=20, SCRYER_OUTBOX=outbox.jsonl)");
-            eprintln!("  scryer-core report                            (statystyki kampanii z outbox.jsonl)");
-            eprintln!("  scryer-core tenders <bzp.json>                (scoring przetargow BZP + zapis do ontologii; SCRYER_OUT=csv)");
-            eprintln!("  scryer-core import <pliki...>               (leady lub ogłoszenia BZP + outbox → ontologia; SCRYER_DB=scryer.db)");
-            eprintln!("  scryer-core sync-bzp [--days N] [--limit N]  (pobierz ogłoszenia z API BZP → przetargi + podmioty; SCRYER_BZP_*)");
-            eprintln!("  scryer-core note <id|nazwa> <treść>          (dodaj notatkę analityka do podmiotu; audyt + wyszukiwanie)");
-            eprintln!("  scryer-core export <katalog>                 (eksport JSONL wszystkich tabel + manifest sha256)");
-            eprintln!("  scryer-core sync-bip [--all] [--filter X] [--limit N]  (rejestr BIP gov.pl → podmioty/kontakty/domeny KSC)");
-            eprintln!("  scryer-core talus <plik.jsonl|-> [--include-events]   (alerty Talus EDR → sygnały + link do podmiotu; scoring)");
-            eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
-            eprintln!("  scryer-core search [--web] <fraza>           (globalne w DB albo --web: szukaj w internecie → DNS/WWW → ontologia)");
-            eprintln!("  scryer-core web <fraza>                      (wyszukiwanie internetowe: DDG/Bing + DNS + WWW → ontologia; alias: internet)");
-            eprintln!("  scryer-core person <imię nazwisko>           (publiczne ślady osoby: wyszukiwarka + lokalna baza → tabela slad; alias: osoba)");
-            eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
-            eprintln!("  scryer-core tui [--dump] [--view <nazwa>] [--size WxH]  (terminalowy dashboard na lokalnej DB)");
-            eprintln!("  scryer-core serve                            (API HTTP; dashboard: scryer-core tui; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
-            eprintln!("  scryer-core discover <domena|email|fraza>    (OSINT: DNS+RDAP+crt.sh+WWW+search → ontologia; SCRYER_DNS, SCRYER_SEARCH_KEY)");
-            eprintln!("  scryer-core score-db                         (backfill tier_score do ontologii; SCRYER_DB)");
-            eprintln!("  scryer-core recon-db                         (bulk DNS recon wszystkich domen; SCRYER_DB, SCRYER_RECON_LIMIT)");
+            eprintln!("usage:");
+            eprintln!("  scryer-core score <leads.json> [--json]      (SCRYER_OUT=file.csv|json, SCRYER_DNS=server)");
+            eprintln!("  scryer-core briefs <leads.json> <dir>        (SCRYER_DNS=server, SCRYER_DNS_WORKERS=8)");
+            eprintln!("  scryer-core audit <leads.json>               (parallel DNS audit → JSON; SCRYER_OUT, SCRYER_DNS_WORKERS)");
+            eprintln!("  scryer-core send <leads.json>                (DRY-RUN by default; SCRYER_CONFIRM=yes = send;");
+            eprintln!("                  SCRYER_RESEND_KEY=key, SCRYER_FROM=address, SCRYER_DAILY_LIMIT=20, SCRYER_OUTBOX=outbox.jsonl)");
+            eprintln!("  scryer-core report                            (campaign statistics from outbox.jsonl)");
+            eprintln!("  scryer-core tenders <bzp.json>                (BZP tender scoring + save to ontology; SCRYER_OUT=csv)");
+            eprintln!("  scryer-core import <files...>               (leads or BZP notices + outbox → ontology; SCRYER_DB=scryer.db)");
+            eprintln!("  scryer-core sync-bzp [--days N] [--limit N]  (fetch BZP API notices → tenders + entities; SCRYER_BZP_*)");
+            eprintln!("  scryer-core note <id|name> <text>            (add an analyst note to an entity; audit + search)");
+            eprintln!("  scryer-core export <dir>                     (export JSONL of all tables + manifest sha256)");
+            eprintln!("  scryer-core sync-bip [--all] [--filter X] [--limit N]  (BIP gov.pl registry → entities/contacts/KSC domains)");
+            eprintln!("  scryer-core talus <file.jsonl|-> [--include-events]   (Talus EDR alerts → signals + entity link; scoring)");
+            eprintln!("  scryer-core ask <query>                     (NL: 'water utilities without contact' | dQuery: 'entities[tier=HOT] domains[dmarc=none]' | stats)");
+            eprintln!("  scryer-core search [--web] <phrase>          (global search in DB, or --web: internet search → DNS/WWW → ontology)");
+            eprintln!("  scryer-core web <phrase>                     (internet search: DDG/Bing + DNS + WWW → ontology; alias: internet)");
+            eprintln!("  scryer-core person <first last>              (public traces of a person: web search + local DB → slad table; alias: osoba)");
+            eprintln!("  scryer-core viz                              (ontology graph -> HTML; SCRYER_VIZ=out.html)");
+            eprintln!("  scryer-core tui [--dump] [--view <name>] [--size WxH]  (terminal dashboard on the local DB)");
+            eprintln!("  scryer-core serve                            (HTTP API; dashboard: scryer-core tui; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
+            eprintln!("  scryer-core discover <domain|email|phrase>   (OSINT: DNS+RDAP+crt.sh+WWW+search → ontology; SCRYER_DNS, SCRYER_SEARCH_KEY)");
+            eprintln!("  scryer-core score-db                         (backfill tier_score in ontology; SCRYER_DB)");
+            eprintln!("  scryer-core recon-db                         (bulk DNS recon of all domains; SCRYER_DB, SCRYER_RECON_LIMIT)");
             eprintln!("  scryer-core demo");
             std::process::exit(2);
         }
@@ -76,8 +76,7 @@ fn main() {
 }
 
 fn cmd_score(path: &str, as_json: bool) {
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let leads = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let (ranked, rep) = score::run(leads);
     println!("scryer: {}", rep.line());
@@ -95,7 +94,7 @@ fn cmd_score(path: &str, as_json: bool) {
             "CSV",
         )
     };
-    std::fs::write(&out, payload).expect("zapis eksportu");
+    std::fs::write(&out, payload).expect("export write");
     println!("{label} → {out}");
     for l in ranked.iter().take(10) {
         println!(
@@ -109,8 +108,7 @@ fn cmd_score(path: &str, as_json: bool) {
 }
 
 fn cmd_briefs(path: &str, outdir: &str) {
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let leads: Vec<Lead> = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let (ranked, rep) = score::run(leads);
     let server = std::env::var("SCRYER_DNS").unwrap_or_else(|_| "1.1.1.1".into());
@@ -125,23 +123,28 @@ fn cmd_briefs(path: &str, outdir: &str) {
         &dir.join("snapshot.json"),
         &export::snapshot_json(&ranked, &audits),
     )
-    .expect("zapis snapshot");
+    .expect("snapshot write");
     // briefy .md per lead
     let mut n = 0;
     for l in &ranked {
         let audit = l.effective_domain().and_then(|d| audits.get(&d));
         let md = export::brief_markdown(l, audit);
         let slug = slugify(&l.org);
-        std::fs::write(dir.join(format!("{slug}.md")), md).expect("zapis briefu");
+        std::fs::write(dir.join(format!("{slug}.md")), md).expect("brief write");
         n += 1;
     }
-    println!("briefs → {outdir}/ ({n} plików) + snapshot.json");
+    println!("briefs → {outdir}/ ({n} files) + snapshot.json");
     // top-5 z amunicją
     for l in ranked.iter().take(5) {
         if let Some(d) = l.effective_domain() {
             if let Some(a) = audits.get(&d) {
                 if a.is_attack_surface_signal() {
-                    println!("  [AMUNICJA] {} ({}): {}", l.org, d, a.findings.join("; "));
+                    println!(
+                        "  [AMMUNITION] {} ({}): {}",
+                        l.org,
+                        d,
+                        a.findings.join("; ")
+                    );
                 }
             }
         }
@@ -149,13 +152,12 @@ fn cmd_briefs(path: &str, outdir: &str) {
 }
 
 fn cmd_audit(path: &str) {
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let leads = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let (ranked, rep) = score::run(leads);
     let server = std::env::var("SCRYER_DNS").unwrap_or_else(|_| "1.1.1.1".into());
     println!(
-        "scryer: {} | równoległy DNS-audit via {} (workers: {})",
+        "scryer: {} | parallel DNS audit via {} (workers: {})",
         rep.line(),
         server,
         std::env::var("SCRYER_DNS_WORKERS").unwrap_or_else(|_| "8".into())
@@ -184,9 +186,9 @@ fn cmd_audit(path: &str) {
         &out,
         serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
     )
-    .expect("zapis audytu");
+    .expect("audit write");
     println!(
-        "audit: {} domen | critical={} high={} | JSON → {out}",
+        "audit: {} domains | critical={} high={} | JSON → {out}",
         audits.len(),
         critical,
         high
@@ -229,31 +231,31 @@ fn db_path() -> std::path::PathBuf {
 }
 
 fn cmd_import(paths: &[String]) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let mut total = 0usize;
     let mut total_tenders = 0usize;
     for p in paths {
-        let raw = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("nie mogę czytać {p}: {e}"));
+        let raw = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("cannot read {p}: {e}"));
         // Rozpoznaj format po kluczach: leady (email/leads) albo BZP (items/tytul).
         match detect_import_format(&raw) {
             Ok("leads") => match o.import_leads_json(&raw) {
                 Ok(n) => {
-                    println!("  {p}: {n} leadów → ontologia");
+                    println!("  {p}: {n} leads → ontology");
                     total += n;
                 }
-                Err(e) => eprintln!("  {p}: BŁĄD {e}"),
+                Err(e) => eprintln!("  {p}: ERROR {e}"),
             },
             Ok("bzp") => match o.import_bzp_json(&raw) {
                 Ok(n) => {
-                    println!("  {p}: {n} przetargów → ontologia");
+                    println!("  {p}: {n} tenders → ontology");
                     total_tenders += n;
                 }
-                Err(e) => eprintln!("  {p}: BŁĄD {e}"),
+                Err(e) => eprintln!("  {p}: ERROR {e}"),
             },
             Ok(_) => {
-                eprintln!("  {p}: BŁĄD nieznany format JSON (oczekiwano leadów lub ogłoszeń BZP)")
+                eprintln!("  {p}: ERROR unknown JSON format (expected leads or BZP notices)")
             }
-            Err(e) => eprintln!("  {p}: BŁĄD JSON: {e}"),
+            Err(e) => eprintln!("  {p}: JSON ERROR: {e}"),
         }
     }
     // migracja outboxu → interakcje (suppression w grafie)
@@ -277,14 +279,14 @@ fn cmd_import(paths: &[String]) {
         }
     }
     println!(
-        "import: {total} podmiotów/kontaktów, {total_tenders} przetargów, {n_int} interakcji → {}",
+        "import: {total} entities/contacts, {total_tenders} tenders, {n_int} interactions → {}",
         db_path().display()
     );
 }
 
 fn cmd_ask(q: &str) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
-    // "person <imię nazwisko>" → publiczne ślady osoby
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
+    // "person <first last>" → publiczne ślady osoby
     if let Some(name) = intel::person_query(q) {
         run_person_search(&o, name);
         return;
@@ -316,7 +318,7 @@ fn cmd_ask(q: &str) {
                             }
                             println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
                         } else {
-                            println!("wyników: {}", out["count"]);
+                            println!("results: {}", out["count"]);
                             if let Some(items) = out["items"].as_array() {
                                 for it in items.iter().take(30) {
                                     println!("  {}", item_line(it));
@@ -324,7 +326,7 @@ fn cmd_ask(q: &str) {
                             }
                         }
                     }
-                    Err(e) => eprintln!("błąd: {e}"),
+                    Err(e) => eprintln!("error: {e}"),
                 }
                 return;
             }
@@ -332,26 +334,26 @@ fn cmd_ask(q: &str) {
         match query::parse(q) {
             Ok(parsed) => {
                 let rows = query::run(&o, &parsed).unwrap_or_else(|e| panic!("{e}"));
-                println!("wyników: {}", rows.len());
+                println!("results: {}", rows.len());
                 for r in rows {
                     println!("  {r}");
                 }
             }
-            Err(e) => eprintln!("błąd zapytania: {e}"),
+            Err(e) => eprintln!("query error: {e}"),
         }
         return;
     }
     match q {
         "hot-nodmarc" => {
             let rows = o.hot_bez_dmarc().expect("zapytanie");
-            println!("HOT podmioty z brakiem DMARC ({}):", rows.len());
+            println!("HOT entities without DMARC ({}):", rows.len());
             for (org, dom) in rows.iter().take(30) {
                 println!("  {org} — {dom}");
             }
         }
         "bez-kontaktu-30d" => {
             let rows = o.bez_kontaktu_od(30).expect("zapytanie");
-            println!("adresy bez kontaktu 30 dni ({}):", rows.len());
+            println!("addresses without contact for 30 days ({}):", rows.len());
             for e in rows.iter().take(30) {
                 println!("  {e}");
             }
@@ -372,9 +374,7 @@ fn cmd_ask(q: &str) {
             }
         }
         other => {
-            eprintln!(
-                "nieznane zapytanie: {other}. Dostępne: hot-nodmarc | bez-kontaktu-30d | stats"
-            );
+            eprintln!("unknown query: {other}. Available: hot-nodmarc | bez-kontaktu-30d | stats");
             std::process::exit(2);
         }
     }
@@ -382,20 +382,20 @@ fn cmd_ask(q: &str) {
 
 fn cmd_note(target: &str, tresc: &str) {
     if tresc.trim().is_empty() {
-        eprintln!("note: pusta treść");
+        eprintln!("note: empty text");
         std::process::exit(2);
     }
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     match o.resolve_podmiot(target) {
         Ok(Some((id, nazwa))) => match o.add_notatka(id, "cli", tresc) {
-            Ok(nid) => println!("notatka #{nid} → {nazwa} (id={id})"),
+            Ok(nid) => println!("note #{nid} → {nazwa} (id={id})"),
             Err(e) => {
                 eprintln!("note: {e}");
                 std::process::exit(1);
             }
         },
         Ok(None) => {
-            eprintln!("note: nie znaleziono podmiotu: {target}");
+            eprintln!("note: entity not found: {target}");
             std::process::exit(1);
         }
         Err(e) => {
@@ -406,10 +406,10 @@ fn cmd_note(target: &str, tresc: &str) {
 }
 
 fn cmd_export(dir: &str) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     match o.export_jsonl(Path::new(dir)) {
         Ok(manifest) => {
-            println!("eksport JSONL → {dir}/");
+            println!("JSONL export → {dir}/");
             if let Some(files) = manifest["files"].as_object() {
                 for (name, meta) in files {
                     println!(
@@ -449,21 +449,21 @@ fn cmd_sync_bzp(args: &[String]) {
         match args[i].as_str() {
             "--days" if i + 1 < args.len() => {
                 days = args[i + 1].parse().unwrap_or_else(|_| {
-                    eprintln!("sync-bzp: zły --days");
+                    eprintln!("sync-bzp: invalid --days");
                     std::process::exit(2);
                 });
                 i += 1;
             }
             "--limit" if i + 1 < args.len() => {
                 limit = args[i + 1].parse().unwrap_or_else(|_| {
-                    eprintln!("sync-bzp: zły --limit");
+                    eprintln!("sync-bzp: invalid --limit");
                     std::process::exit(2);
                 });
                 i += 1;
             }
             "--min-score" if i + 1 < args.len() => {
                 min_score = args[i + 1].parse().unwrap_or_else(|_| {
-                    eprintln!("sync-bzp: zły --min-score");
+                    eprintln!("sync-bzp: invalid --min-score");
                     std::process::exit(2);
                 });
                 i += 1;
@@ -473,14 +473,14 @@ fn cmd_sync_bzp(args: &[String]) {
                 i += 1;
             }
             other => {
-                eprintln!("sync-bzp: nieznany argument: {other}");
-                eprintln!("użycie: scryer-core sync-bzp [--days N] [--limit N] [--min-score N] [--type ContractNotice]");
+                eprintln!("sync-bzp: unknown argument: {other}");
+                eprintln!("usage: scryer-core sync-bzp [--days N] [--limit N] [--min-score N] [--type ContractNotice]");
                 std::process::exit(2);
             }
         }
         i += 1;
     }
-    println!("BZP: pobieram ogłoszenia ({notice_type}, ostatnie {days} dni, limit {limit})...");
+    println!("BZP: fetching notices ({notice_type}, last {days} days, limit {limit})...");
     let tenders = match bzp::fetch_recent(days, limit, &notice_type) {
         Ok(t) => t,
         Err(e) => {
@@ -488,9 +488,9 @@ fn cmd_sync_bzp(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     if let Err(e) = o.import_tenders(&tenders) {
-        eprintln!("sync-bzp: zapis: {e}");
+        eprintln!("sync-bzp: save error: {e}");
         std::process::exit(1);
     }
     let mut scored: Vec<(u32, &bzp::Tender)> =
@@ -507,16 +507,13 @@ fn cmd_sync_bzp(args: &[String]) {
         }
     }
     let summary = format!(
-        "{} ogłoszeń, {} podmiotów (score>={}), BZP API",
+        "{} notices, {} entities (score>={}), BZP API",
         tenders.len(),
         leads,
         min_score
     );
     o.log_audyt("cli", "sync-bzp", &summary);
-    println!(
-        "sync-bzp: {} przetargów → ontologia | {summary}",
-        tenders.len()
-    );
+    println!("sync-bzp: {} tenders → ontology | {summary}", tenders.len());
     for (sc, t) in scored.iter().take(10) {
         if *sc >= min_score {
             println!(
@@ -551,20 +548,20 @@ fn cmd_sync_bip(args: &[String]) {
             }
             "--limit" if i + 1 < args.len() => {
                 limit = args[i + 1].parse().unwrap_or_else(|_| {
-                    eprintln!("sync-bip: zły --limit");
+                    eprintln!("sync-bip: invalid --limit");
                     std::process::exit(2);
                 });
                 i += 1;
             }
             other => {
-                eprintln!("sync-bip: nieznany argument: {other}");
-                eprintln!("użycie: scryer-core sync-bip [--all] [--filter tekst] [--limit N]");
+                eprintln!("sync-bip: unknown argument: {other}");
+                eprintln!("usage: scryer-core sync-bip [--all] [--filter text] [--limit N]");
                 std::process::exit(2);
             }
         }
         i += 1;
     }
-    println!("BIP: pobieram rejestr aktywnych podmiotów (gov.pl)...");
+    println!("BIP: fetching active subjects registry (gov.pl)...");
     let subjects = match bip::fetch_subjects() {
         Ok(s) => s,
         Err(e) => {
@@ -599,7 +596,7 @@ fn cmd_sync_bip(args: &[String]) {
     if limit > 0 {
         selected.truncate(limit);
     }
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let mut count = 0usize;
     let mut errors = 0usize;
     let mut by_sector: std::collections::BTreeMap<&'static str, usize> =
@@ -620,7 +617,7 @@ fn cmd_sync_bip(args: &[String]) {
     }
     let sectors: Vec<String> = by_sector.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let summary = format!(
-        "{} z {total} podmiotów BIP, z e-mailem={}, błędy={}, sektory: {}",
+        "{} of {total} BIP subjects, with email={}, errors={}, sectors: {}",
         count,
         with_mail,
         errors,
@@ -640,15 +637,15 @@ fn cmd_talus(args: &[String]) {
             "--include-events" => include_events = true,
             other if path.is_none() && !other.starts_with("--") => path = Some(other.to_string()),
             other => {
-                eprintln!("talus: nieznany argument: {other}");
-                eprintln!("użycie: scryer-core talus <plik.jsonl|-> [--include-events]");
+                eprintln!("talus: unknown argument: {other}");
+                eprintln!("usage: scryer-core talus <file.jsonl|-> [--include-events]");
                 std::process::exit(2);
             }
         }
         i += 1;
     }
     let Some(path) = path else {
-        eprintln!("talus: podaj plik JSON/JSONL albo - (stdin)");
+        eprintln!("talus: provide a JSON/JSONL file or - (stdin)");
         std::process::exit(2);
     };
     let raw = if path == "-" {
@@ -663,7 +660,7 @@ fn cmd_talus(args: &[String]) {
         match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("talus: nie mogę czytać {path}: {e}");
+                eprintln!("talus: cannot read {path}: {e}");
                 std::process::exit(1);
             }
         }
@@ -675,12 +672,12 @@ fn cmd_talus(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     match o.add_talus_events(&events) {
         Ok((received, inserted, linked)) => {
-            println!("talus: otrzymane={received}, nowe={inserted}, polinkowane={linked}");
+            println!("talus: received={received}, new={inserted}, linked={linked}");
             if inserted > 0 {
-                println!("  przelicz scoring: scryer-core score-db");
+                println!("  recalculate scoring: scryer-core score-db");
             }
         }
         Err(e) => {
@@ -712,7 +709,7 @@ fn detect_import_format(raw: &str) -> Result<&'static str, String> {
 
 /// Wyszukiwanie globalne po wszystkich obiektach ontologii (z polskimi znakami).
 fn cmd_web(phrase: &str) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     run_web_search(&o, phrase);
 }
 
@@ -726,12 +723,12 @@ fn run_web_search(o: &ontology::Ontology, phrase: &str) {
                 }
             }
             let count = out["count"].as_i64().unwrap_or(0);
-            println!("internet: {phrase} → wyników: {count} (zapisane w ontologii)");
+            println!("internet: {phrase} → results: {count} (saved to ontology)");
             if count == 0 {
                 if let Some(err) = out["web"]["error"].as_str() {
-                    eprintln!("  błąd wyszukiwarki: {err}");
+                    eprintln!("  search engine error: {err}");
                 } else {
-                    println!("  brak wyników (spróbuj innej frazy)");
+                    println!("  no results (try another phrase)");
                 }
                 return;
             }
@@ -740,18 +737,18 @@ fn run_web_search(o: &ontology::Ontology, phrase: &str) {
                     let dom = it["domain"].as_str().unwrap_or("-");
                     let title = it["title"].as_str().unwrap_or("");
                     let mx = if it["mx"].as_bool().unwrap_or(false) {
-                        format!("MX:{}", it["mx_provider"].as_str().unwrap_or("tak"))
+                        format!("MX:{}", it["mx_provider"].as_str().unwrap_or("yes"))
                     } else {
-                        "brak-MX".to_string()
+                        "no-MX".to_string()
                     };
                     let dmarc = if it["dmarc"].is_string() {
                         "DMARC"
                     } else {
-                        "brak-DMARC"
+                        "no-DMARC"
                     };
                     let https = match it["https"].as_bool() {
                         Some(true) => "HTTPS",
-                        Some(false) => "brak-HTTPS",
+                        Some(false) => "no-HTTPS",
                         None => "HTTPS=?",
                     };
                     println!("  [{mx} · {dmarc} · {https}] {dom} — {title}");
@@ -761,12 +758,12 @@ fn run_web_search(o: &ontology::Ontology, phrase: &str) {
                 }
             }
         }
-        Err(e) => eprintln!("błąd wyszukiwania internetowego: {e}"),
+        Err(e) => eprintln!("internet search error: {e}"),
     }
 }
 
 fn cmd_person(name: &str) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     run_person_search(&o, name);
 }
 
@@ -786,7 +783,7 @@ fn run_person_search(o: &ontology::Ontology, name: &str) {
             }
             let traces = out["traces"].as_array().cloned().unwrap_or_default();
             if traces.is_empty() {
-                println!("  brak publicznych śladów w sieci dla tej osoby");
+                println!("  no public traces found for this person");
             } else {
                 for it in &traces {
                     let dom = it["domain"].as_str().unwrap_or("-");
@@ -814,16 +811,14 @@ fn run_person_search(o: &ontology::Ontology, name: &str) {
                     }
                 }
             }
-            println!(
-                "źródła: publiczne wyniki wyszukiwarki i otwarte strony (zapisane w tabeli slad)."
-            );
+            println!("Sources: public search results and open pages (saved to the slad table).");
         }
-        Err(e) => eprintln!("błąd person: {e}"),
+        Err(e) => eprintln!("person error: {e}"),
     }
 }
 
 fn cmd_search(phrase: &str) {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let limit: usize = std::env::var("SCRYER_LIMIT")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -839,10 +834,10 @@ fn cmd_search(phrase: &str) {
                 }
                 total += rows.len();
             }
-            println!("łącznie: {total}");
+            println!("total: {total}");
         }
         Err(e) => {
-            eprintln!("błąd wyszukiwania: {e}");
+            eprintln!("search error: {e}");
             std::process::exit(1);
         }
     }
@@ -889,7 +884,7 @@ fn cmd_discover(q: &str) {
     let rep = discovery::discover(&query);
 
     // zapis do ontologii (pełny persist: domeny, wskaźniki, meta, audyt)
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let dom = rep["domain"].as_str().unwrap_or("");
     if !dom.is_empty() {
         scryer_core::server::persist_discovery(&o, &rep);
@@ -916,8 +911,8 @@ fn cmd_tui(args: &[String]) {
                 i += 1;
             }
             other => {
-                eprintln!("tui: nieznany argument: {other}");
-                eprintln!("użycie: scryer-core tui [--dump] [--view pulpit|podmioty|domeny|przetargi|interakcje|graf|zapytanie] [--size WxH]");
+                eprintln!("tui: unknown argument: {other}");
+                eprintln!("usage: scryer-core tui [--dump] [--view dashboard|entities|domains|tenders|interactions|graph|query] [--size WxH]");
                 std::process::exit(2);
             }
         }
@@ -960,17 +955,16 @@ fn cmd_serve() {
 }
 
 fn cmd_viz() {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let out = std::env::var("SCRYER_VIZ").unwrap_or_else(|_| "ontology.html".into());
     match viz::export_html(&o, &out) {
-        Ok(n) => println!("viz: {n} podmiotów → {out} (otwórz w przeglądarce)"),
-        Err(e) => eprintln!("viz błąd: {e}"),
+        Ok(n) => println!("viz: {n} entities → {out} (open in a browser)"),
+        Err(e) => eprintln!("viz error: {e}"),
     }
 }
 
 fn cmd_tenders(path: &str) {
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let tenders = bzp::load(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let mut rows: Vec<(u32, &bzp::Tender, Vec<String>)> = tenders
         .iter()
@@ -980,7 +974,7 @@ fn cmd_tenders(path: &str) {
         })
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-    println!("scryer: {} ogłoszeń → dopasowanie pod Talus", rows.len());
+    println!("scryer: {} notices → match for Talus", rows.len());
     let out = std::env::var("SCRYER_OUT").unwrap_or_else(|_| "tenders-ranked.csv".into());
     let mut csv = String::from("SCORE;TIER;TITLE;ORG;DEADLINE;URL;REASONS\n");
     let mut shown = 0;
@@ -1006,19 +1000,18 @@ fn cmd_tenders(path: &str) {
             esc(&reasons.join(" | ")),
         ));
     }
-    std::fs::write(&out, csv).expect("zapis CSV");
-    println!("pasujących (>=8): {shown} | CSV → {out}");
+    std::fs::write(&out, csv).expect("CSV write");
+    println!("matching (>=8): {shown} | CSV → {out}");
     // Zapis do lokalnej ontologii, żeby TUI/API/dQuery widziały przetargi.
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     match o.import_bzp_json(&raw) {
-        Ok(n) => println!("ontologia: {n} przetargów → {}", db_path().display()),
-        Err(e) => eprintln!("ontologia: BŁĄD {e}"),
+        Ok(n) => println!("ontology: {n} tenders → {}", db_path().display()),
+        Err(e) => eprintln!("ontology: ERROR {e}"),
     }
 }
 
 fn cmd_send(path: &str) {
-    let raw =
-        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("nie mogę czytać {path}: {e}"));
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
     let leads: Vec<Lead> = score::load_json(&raw).unwrap_or_else(|e| panic!("JSON: {e}"));
     let (ranked, rep) = score::run(leads);
     println!("scryer: {} — kampania (top {})", rep.line(), ranked.len());
@@ -1036,9 +1029,9 @@ fn cmd_send(path: &str) {
     }
     println!("sent={sent} dry_run={dry} skipped_no_mx={skip_mx} skipped_limit={skip_lim} skipped_suppressed={} errors={err}",
         records.iter().filter(|r| r.status == "skipped_suppressed").count());
-    println!("audyt → {outbox}");
+    println!("audit log → {outbox}");
     if dry > 0 {
-        println!("⚠ DRY-RUN: nic nie wyszło. Aby wysłać naprawdę: SCRYER_CONFIRM=yes");
+        println!("⚠ DRY-RUN: nothing was sent. To send for real: SCRYER_CONFIRM=yes");
     }
     for r in records.iter().take(10) {
         println!("  [{:14}] {:40} {}", r.status, r.email, r.via);
@@ -1065,9 +1058,9 @@ fn slugify(s: &str) -> String {
 /// (sektor + kontakt/DMARC + instytucja + zachodniopomorskie - freemail)
 /// i zapisuje do podmiot.tier_score. Idempotentny. Log do audytu.
 fn cmd_score_db() {
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let (updated, hot, warm, cold) = o.backfill_tier_scores();
-    println!("tier_score backfill: zaktualizowano {updated} podmiotow (HOT={hot} WARM={warm} COLD={cold})");
+    println!("tier_score backfill: updated {updated} entities (HOT={hot} WARM={warm} COLD={cold})");
 }
 
 /// Bulk rekonesans pocztowy wszystkich domen z ontologii (tylko DNS:
@@ -1075,14 +1068,14 @@ fn cmd_score_db() {
 /// Bez WWW/search = zero throttle. Postep na stdout co 25 domen.
 fn cmd_recon_db() {
     use scryer_core::discovery;
-    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    let o = ontology::Ontology::open(&db_path()).expect("open ontology");
     let limit: usize = std::env::var("SCRYER_RECON_LIMIT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(500);
-    let domeny = o.domeny_do_recon(limit).expect("lista domen");
+    let domeny = o.domeny_do_recon(limit).expect("domain list");
     let total = domeny.len();
-    println!("recon-db: {total} domen w kolejce (HOT najpierw)");
+    println!("recon-db: {total} domains in queue (HOT first)");
     let (mut done, mut mx_ok, mut spf_n, mut dmarc_n, mut fresh) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for (dom, _pid, mial_dmarc) in &domeny {
@@ -1113,10 +1106,10 @@ fn cmd_recon_db() {
             );
         }
     }
-    println!("recon-db DONE: {done} domen | MX={mx_ok} SPF={spf_n} DMARC={dmarc_n} | nowe DMARC: {fresh}");
+    println!("recon-db DONE: {done} domains | MX={mx_ok} SPF={spf_n} DMARC={dmarc_n} | new DMARC: {fresh}");
     o.log_audyt(
         "cli",
         "recon-db",
-        &format!("{done} domen, MX={mx_ok}, SPF={spf_n}, DMARC={dmarc_n}, nowe DMARC={fresh}"),
+        &format!("{done} domains, MX={mx_ok}, SPF={spf_n}, DMARC={dmarc_n}, new DMARC={fresh}"),
     );
 }

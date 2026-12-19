@@ -60,7 +60,7 @@ impl DnsAudit {
 
         if self.nxdomain {
             self.findings
-                .push("domena nie istnieje (NXDOMAIN) — mail odbije".into());
+                .push("domain does not exist (NXDOMAIN) — mail will bounce".into());
             self.hygiene = 0;
             self.risk = Risk::Critical;
             return;
@@ -68,18 +68,18 @@ impl DnsAudit {
         if !self.has_mx {
             score -= 30;
             self.findings
-                .push("brak MX — domena nie odbiera maila (kontakt inny kanał)".into());
+                .push("no MX — domain does not receive mail (use another channel)".into());
         }
         match &self.spf {
             None => {
                 score -= 25;
                 self.findings
-                    .push("brak SPF — spoofing nazwy domeny trywialny".into());
+                    .push("no SPF — domain name spoofing is trivial".into());
             }
             Some(spf) if spf.contains("+all") || spf.contains("?all") => {
                 score -= 20;
                 self.findings
-                    .push("SPF przepuszcza wszystko (+all/?all) — zerowa ochrona".into());
+                    .push("SPF allows everything (+all/?all) — no protection".into());
             }
             _ => {}
         }
@@ -87,12 +87,12 @@ impl DnsAudit {
             None => {
                 score -= 30;
                 self.findings
-                    .push("brak DMARC — brak raportowania i polityki spoofingu".into());
+                    .push("no DMARC — no reporting and no spoofing policy".into());
             }
             Some(d) if d.contains("p=none") => {
                 score -= 10;
                 self.findings
-                    .push("DMARC p=none — tylko monitoring, brak egzekwowania".into());
+                    .push("DMARC p=none — monitoring only, no enforcement".into());
             }
             Some(d) if d.contains("p=quarantine") => {
                 score -= 5;
@@ -107,13 +107,13 @@ impl DnsAudit {
         };
         if self.findings.is_empty() {
             self.findings
-                .push("higiena DNS poprawna (MX+SPF+DMARC) — lead technicznie dojrzały".into());
+                .push("DNS hygiene OK (MX+SPF+DMARC) — technically mature lead".into());
         }
     }
 
     /// Czy audit daje amunicję personalizacyjną (≥1 realne znalezisko)?
     pub fn is_attack_surface_signal(&self) -> bool {
-        !self.nxdomain && self.findings.iter().any(|f| !f.contains("poprawna"))
+        !self.nxdomain && self.findings.iter().any(|f| !f.contains("hygiene OK"))
     }
 }
 
@@ -220,7 +220,7 @@ pub fn brief_markdown(l: &Lead, audit: Option<&DnsAudit>) -> String {
             a.hygiene,
             a.risk,
             if a.findings.is_empty() {
-                "brak danych".into()
+                "no data".into()
             } else {
                 a.findings.join("; ")
             }
@@ -284,8 +284,8 @@ mod tests {
     fn analyze_flaguje_brak_spf_i_dmarc() {
         let mut a = audit_fixture();
         a.analyze();
-        assert!(a.findings.iter().any(|f| f.contains("brak SPF")));
-        assert!(a.findings.iter().any(|f| f.contains("brak DMARC")));
+        assert!(a.findings.iter().any(|f| f.contains("no SPF")));
+        assert!(a.findings.iter().any(|f| f.contains("no DMARC")));
         assert!(a.is_attack_surface_signal());
     }
 
@@ -296,7 +296,7 @@ mod tests {
         a.dmarc = Some("v=DMARC1; p=reject".into());
         a.analyze();
         assert!(!a.is_attack_surface_signal());
-        assert!(a.findings[0].contains("poprawna"));
+        assert!(a.findings[0].contains("hygiene OK"));
         assert_eq!(a.hygiene, 100);
         assert_eq!(a.risk, Risk::Low);
     }
@@ -368,7 +368,7 @@ mod tests {
         a.analyze();
         let md = brief_markdown(&l, Some(&a));
         assert!(md.contains("# Brief — ZWiK Test"));
-        assert!(md.contains("brak SPF"));
+        assert!(md.contains("no SPF"));
         assert!(md.contains("KSC"));
     }
 

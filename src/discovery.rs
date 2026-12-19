@@ -321,7 +321,7 @@ fn www_recon(dom: &str) -> Value {
             Err(_) => continue,
         }
     }
-    json!({ "ok": false, "note": "brak odpowiedzi http(s)" })
+    json!({ "ok": false, "note": "no http(s) response" })
 }
 
 fn parse_www(body: &str, url: &str) -> Value {
@@ -948,9 +948,9 @@ pub fn www_audit(dom: &str) -> Value {
                 Ok(_) => json!({
                     "ok": true, "url": format!("http://{dom}"), "status": 200,
                     "https": false, "hsts": false, "xfo": false, "csp": false,
-                    "headers": [], "note": "brak HTTPS — ruch jawny",
+                    "headers": [], "note": "no HTTPS — plaintext traffic",
                 }),
-                Err(_) => json!({ "ok": false, "note": "host nie odpowiada" }),
+                Err(_) => json!({ "ok": false, "note": "host does not respond" }),
             }
         }
     }

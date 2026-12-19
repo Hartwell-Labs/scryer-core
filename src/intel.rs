@@ -260,19 +260,19 @@ pub fn plan(raw: &str) -> Plan {
         || q.contains("kampania")
     {
         target = Target::Interakcje;
-        said.push("interakcje email_sent".into());
+        said.push("interactions email_sent".into());
         preds.push(Pred::Contacted);
     }
 
     // ── przetargi
     if q.contains("przetarg") {
         target = Target::Przetargi;
-        said.push("przetargi".into());
+        said.push("tenders".into());
     }
 
     // ── external (domena/email/czasownik) — wygrywa z resztą
     if let Some(eq) = external_intent(raw) {
-        let said = format!("recon zewnętrzny: {eq}");
+        let said = format!("external recon: {eq}");
         return Plan {
             target: Target::External,
             preds: Vec::new(),
@@ -294,24 +294,24 @@ pub fn plan(raw: &str) -> Plan {
 
     if neg_contact {
         preds.push(Pred::NotContacted);
-        said.push("!interakcje[email_sent]".into());
+        said.push("!interactions[email_sent]".into());
     } else if pos_contact && target == Target::Podmioty {
         preds.push(Pred::Contacted);
-        said.push("skontaktowani".into());
+        said.push("contacted".into());
     }
 
     // ── DMARC / SPF / MX
     if q.contains("bez dmarc") || q.contains("no dmarc") || q.contains("brak dmarc") {
         preds.push(Pred::NoDmarc);
-        said.push("domeny bez DMARC".into());
+        said.push("domains without DMARC".into());
     }
     if q.contains("bez spf") || q.contains("no spf") || q.contains("brak spf") {
         preds.push(Pred::NoSpf);
-        said.push("domeny bez SPF".into());
+        said.push("domains without SPF".into());
     }
     if q.contains("ma mail") || q.contains("z mx") || q.contains("poczta") {
         preds.push(Pred::HasMail);
-        said.push("ma MX".into());
+        said.push("has MX".into());
     }
 
     // ── tier / hot / warm
@@ -373,7 +373,7 @@ pub fn plan(raw: &str) -> Plan {
                 // sklejka bez słowa kluczowego — interpretuj jako min gdy stoi
                 // przy "miast/populacji"? zbyt mgłe; traktuj jako min populacji
                 nums.push((true, n));
-                said.push(format!("populacja >= {n} (ze sklejki „{t}”)"));
+                said.push(format!("population >= {n} (from phrase \"{t}\")"));
             }
         }
     }
@@ -393,7 +393,7 @@ pub fn plan(raw: &str) -> Plan {
             // granica słowa: foldowany tekst, proste contains z kontrolą
             if contains_word(&q, word) {
                 preds.push(Pred::Sector(sec.to_string()));
-                said.push(format!("sektor={sec}"));
+                said.push(format!("sector={sec}"));
                 break; // jeden sektor wystarczy
             }
         }
@@ -403,7 +403,7 @@ pub fn plan(raw: &str) -> Plan {
     for (stem, canon) in VOIVODESHIPS {
         if contains_prefix(&q, stem) {
             preds.push(Pred::Voiv(canon.to_string()));
-            said.push(format!("województwo={canon}"));
+            said.push(format!("province={canon}"));
             break;
         }
     }
@@ -422,7 +422,7 @@ pub fn plan(raw: &str) -> Plan {
         if q.contains(m) {
             let city = city_from_phrase(m);
             preds.push(Pred::City(city.to_string()));
-            said.push(format!("miasto={city}"));
+            said.push(format!("city={city}"));
             break;
         }
     }
@@ -468,7 +468,7 @@ pub fn plan(raw: &str) -> Plan {
         if !words.is_empty() {
             let phrase = words.join(" ");
             preds.push(Pred::Text(phrase.clone()));
-            said.push(format!("tekst~„{phrase}”"));
+            said.push(format!("text~\"{phrase}\""));
         }
     }
 
@@ -487,7 +487,7 @@ pub fn plan(raw: &str) -> Plan {
         external_q: None,
         limit,
         said: if said.is_empty() {
-            "wszystkie podmioty".into()
+            "all entities".into()
         } else {
             said.join(" · ")
         },
@@ -587,7 +587,7 @@ pub fn internet_search(o: &Ontology, phrase: &str) -> Result<Value, String> {
     if hits.is_empty() {
         return Ok(json!({
             "mode": "internet",
-            "said": format!("internet: „{phrase}” — brak sensownych domen w wynikach"),
+            "said": format!("internet: \"{phrase}\" — no meaningful domains in results"),
             "web": web,
             "count": 0,
             "items": [],
@@ -638,7 +638,7 @@ pub fn internet_search(o: &Ontology, phrase: &str) -> Result<Value, String> {
     Ok(json!({
         "mode": "internet",
         "said": format!(
-            "internet: „{phrase}” · {} domen · {mx_count} z pocztą · {nodmarc} bez DMARC → cache w ontologii",
+            "internet: \"{phrase}\" · {} domains · {mx_count} with mail · {nodmarc} without DMARC → cached in ontology",
             items.len()
         ),
         "web": web,
@@ -653,7 +653,7 @@ pub fn internet_search(o: &Ontology, phrase: &str) -> Result<Value, String> {
 pub fn person_search(o: &Ontology, name: &str) -> Result<Value, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("podaj imię i nazwisko".into());
+        return Err("provide first and last name".into());
     }
     let raw = discovery::person_search(name);
     let mut items: Vec<crate::ontology::NewSlad> = Vec::new();
@@ -715,7 +715,7 @@ pub fn person_search(o: &Ontology, name: &str) -> Result<Value, String> {
         })
         .unwrap_or_default();
     let said = format!(
-        "person: „{name}” · {} śladów w sieci, {} nowych w bazie · {} lokalnych wpisów",
+        "person: \"{name}\" · {} web traces, {} new in DB · {} local records",
         fetched, inserted, local_count
     );
     Ok(json!({
@@ -950,7 +950,7 @@ fn run_przetargi(o: &Ontology, plan: &Plan) -> Result<Value, String> {
     let items: Vec<Value> = rows.filter_map(|r| r.ok()).collect();
     Ok(json!({
         "mode": "local",
-        "kind": "przetargi",
+        "kind": "tenders",
         "said": plan.said,
         "conf": plan.conf,
         "count": items.len(),

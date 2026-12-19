@@ -256,7 +256,7 @@ fn http_get(url: &str) -> Result<String, String> {
     resp.into_reader()
         .take(64 * 1024 * 1024)
         .read_to_string(&mut buf)
-        .map_err(|e| format!("BZP odczyt: {e}"))?;
+        .map_err(|e| format!("BZP read: {e}"))?;
     Ok(buf)
 }
 

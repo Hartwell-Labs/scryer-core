@@ -244,7 +244,7 @@ pub fn run_campaign(leads: &[Lead], outbox_path: &str) -> Vec<SendRecord> {
                 via: "-".into(),
                 subject,
                 variant,
-                error: Some("już dostał maila wcześniej (suppression)".into()),
+                error: Some("already received an email earlier (suppression)".into()),
                 ts: now(),
             }
         } else if sent_this_run >= cfg.daily_limit {
@@ -289,7 +289,7 @@ pub fn run_campaign(leads: &[Lead], outbox_path: &str) -> Vec<SendRecord> {
                 via: "resend".into(),
                 subject,
                 variant,
-                error: Some("brak SCRYER_RESEND_KEY".into()),
+                error: Some("missing SCRYER_RESEND_KEY".into()),
                 ts: now(),
             }
         } else {

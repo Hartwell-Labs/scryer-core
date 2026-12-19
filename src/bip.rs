@@ -231,13 +231,13 @@ pub fn parse_subjects_zip(bytes: &[u8]) -> Result<Vec<BipSubject>, String> {
         if f.name().to_lowercase().ends_with(".xml") {
             xml.reserve(f.size() as usize);
             f.read_to_string(&mut xml)
-                .map_err(|e| format!("BIP XML odczyt: {e}"))?;
+                .map_err(|e| format!("BIP XML read: {e}"))?;
             found = true;
             break;
         }
     }
     if !found {
-        return Err("BIP ZIP: brak pliku XML".into());
+        return Err("BIP ZIP: missing XML file".into());
     }
     parse_subjects_xml(&xml)
 }
@@ -257,7 +257,7 @@ pub fn fetch_subjects() -> Result<Vec<BipSubject>, String> {
     resp.into_reader()
         .take(64 * 1024 * 1024)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("BIP odczyt: {e}"))?;
+        .map_err(|e| format!("BIP read: {e}"))?;
     parse_subjects_zip(&bytes)
 }
 

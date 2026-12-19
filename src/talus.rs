@@ -227,8 +227,8 @@ fn collect_values(raw: &str) -> Result<Vec<serde_json::Value>, String> {
         if l.is_empty() {
             continue;
         }
-        let v: serde_json::Value = serde_json::from_str(l)
-            .map_err(|e| format!("Talus JSONL linia {}: {e}", lineno + 1))?;
+        let v: serde_json::Value =
+            serde_json::from_str(l).map_err(|e| format!("Talus JSONL line {}: {e}", lineno + 1))?;
         out.push(v);
     }
     Ok(out)

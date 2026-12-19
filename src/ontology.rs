@@ -407,7 +407,7 @@ impl Ontology {
             n += 1;
         }
         if skipped > 0 {
-            println!("  (pominięte duplikaty: {skipped})");
+            println!("  (skipped duplicates: {skipped})");
         }
         Ok(n)
     }
@@ -480,7 +480,7 @@ impl Ontology {
     /// Import ogłoszeń BZP (JSON: array lub {"items":[...]}) do ontologii.
     /// Liczy scoring dopasowania (bzp::score) i zapisuje match_score. Idempotentny.
     pub fn import_bzp_json(&self, raw: &str) -> Result<usize, String> {
-        let tenders = crate::bzp::load(raw).map_err(|e| format!("JSON BZP: {e}"))?;
+        let tenders = crate::bzp::load(raw).map_err(|e| format!("BZP JSON: {e}"))?;
         self.import_tenders(&tenders)
     }
 
@@ -641,7 +641,7 @@ impl Ontology {
         self.log_audyt(
             autor,
             "notatka",
-            &format!("podmiot_id={podmiot_id} notatka_id={id}: {}", tresc.trim()),
+            &format!("entity_id={podmiot_id} note_id={id}: {}", tresc.trim()),
         );
         Ok(id)
     }
@@ -761,7 +761,7 @@ impl Ontology {
             }
         }
         let summary = format!(
-            "otrzymane={}, nowe={}, polinkowane={}",
+            "received={}, new={}, linked={}",
             events.len(),
             inserted,
             linked
@@ -804,7 +804,7 @@ impl Ontology {
         self.log_audyt(
             "osint",
             "person_search",
-            &format!("wpisy={}, nowe={}", items.len(), inserted),
+            &format!("records={}, new={}", items.len(), inserted),
         );
         Ok((inserted, items.len()))
     }
@@ -1417,9 +1417,7 @@ impl Ontology {
         self.log_audyt(
             "cli",
             "score-db",
-            &format!(
-                "backfill tier_score: {updated} podmiotow (HOT={hot} WARM={warm} COLD={cold})"
-            ),
+            &format!("backfill tier_score: {updated} entities (HOT={hot} WARM={warm} COLD={cold})"),
         );
         (updated, hot, warm, cold)
     }
