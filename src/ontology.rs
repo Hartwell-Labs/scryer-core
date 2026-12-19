@@ -421,7 +421,8 @@ impl Ontology {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Przetarg upsert + link do podmiotu (po nazwie organizatora, jeśli znamy).
+    /// Przetarg upsert. Klucz: url (gdy jest); bez url — tytul+org
+    /// (pusty string nie może kolidować na UNIQUE(url) i zlepiać ogłoszeń).
     pub fn upsert_przetarg(
         &self,
         tytul: &str,
@@ -431,13 +432,69 @@ impl Ontology {
         cpv: &str,
         match_score: i64,
     ) -> SqlResult<i64> {
-        self.conn.execute(
-            "INSERT INTO przetarg (tytul, org, url, deadline, cpv, match_score)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(url) DO UPDATE SET match_score=excluded.match_score",
-            params![tytul, org, url, deadline, cpv, match_score],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        let url_opt: Option<&str> = if url.trim().is_empty() {
+            None
+        } else {
+            Some(url.trim())
+        };
+        if let Some(u) = url_opt {
+            self.conn.execute(
+                "INSERT INTO przetarg (tytul, org, url, deadline, cpv, match_score)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(url) DO UPDATE SET
+                   tytul=excluded.tytul, org=excluded.org, deadline=excluded.deadline,
+                   cpv=excluded.cpv, match_score=MAX(match_score, excluded.match_score)",
+                params![tytul, org, u, deadline, cpv, match_score],
+            )?;
+            return self
+                .conn
+                .query_row("SELECT id FROM przetarg WHERE url=?1", params![u], |r| {
+                    r.get(0)
+                });
+        }
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM przetarg WHERE url IS NULL AND tytul=?1 AND COALESCE(org,'')=?2 LIMIT 1",
+                params![tytul, org],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(id) = existing {
+            self.conn.execute(
+                "UPDATE przetarg SET deadline=?2, cpv=?3, match_score=MAX(match_score, ?4) WHERE id=?1",
+                params![id, deadline, cpv, match_score],
+            )?;
+            Ok(id)
+        } else {
+            self.conn.execute(
+                "INSERT INTO przetarg (tytul, org, url, deadline, cpv, match_score)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
+                params![tytul, org, deadline, cpv, match_score],
+            )?;
+            Ok(self.conn.last_insert_rowid())
+        }
+    }
+
+    /// Import ogłoszeń BZP (JSON: array lub {"items":[...]}) do ontologii.
+    /// Liczy scoring dopasowania (bzp::score) i zapisuje match_score. Idempotentny.
+    pub fn import_bzp_json(&self, raw: &str) -> Result<usize, String> {
+        let tenders = crate::bzp::load(raw).map_err(|e| format!("JSON BZP: {e}"))?;
+        let mut n = 0usize;
+        for t in &tenders {
+            let m = crate::bzp::score(t);
+            self.upsert_przetarg(
+                &t.title,
+                &t.org,
+                &t.url,
+                &t.deadline,
+                &t.cpv,
+                m.score as i64,
+            )
+            .map_err(|e| e.to_string())?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// Liczba wierszy w tabeli (do `ask stats`).
@@ -923,6 +980,33 @@ mod tests {
         o.upsert_domena("wodociagi.krakow.pl", true, pid).unwrap();
         let got = o.podmiot_by_email("biuro@wodociagi.krakow.pl").unwrap();
         assert_eq!(got, Some(pid));
+    }
+
+    #[test]
+    fn import_bzp_json_i_pusty_url_nie_zlepia_ogloszen() {
+        let o = Ontology::open_memory().unwrap();
+        let raw = r#"[{"tytul":"Dostawa SIEM","organizator":"ZWiK X","cpv":"72260000-6"},
+                      {"tytul":"Remont parkingu","organizator":"Urzad Miasta","cpv":"45210000"}]"#;
+        assert_eq!(o.import_bzp_json(raw).unwrap(), 2);
+        assert_eq!(
+            o.import_bzp_json(raw).unwrap(),
+            2,
+            "ponowny import = ta sama liczba"
+        );
+        let n: i64 = o
+            .conn
+            .query_row("SELECT COUNT(*) FROM przetarg", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "brak duplikatów i brak zlepiania pustych URL");
+        let score: i64 = o
+            .conn
+            .query_row(
+                "SELECT match_score FROM przetarg WHERE tytul='Dostawa SIEM'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(score >= 15, "SIEM + ZWiK + CPV72 = HOT, score={score}");
     }
 
     #[test]

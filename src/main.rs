@@ -40,8 +40,8 @@ fn main() {
             eprintln!("  scryer-core send <leads.json>                (DRY-RUN domyślnie; SCRYER_CONFIRM=yes = wyślij;");
             eprintln!("                  SCRYER_RESEND_KEY=klucz, SCRYER_FROM=adres, SCRYER_DAILY_LIMIT=20, SCRYER_OUTBOX=outbox.jsonl)");
             eprintln!("  scryer-core report                            (statystyki kampanii z outbox.jsonl)");
-            eprintln!("  scryer-core tenders <bzp.json>                (scoring przetargow BZP pod Talus; SCRYER_OUT=csv)");
-            eprintln!("  scryer-core import <seeds...>               (migracja seedów/outboxu do ontologii; SCRYER_DB=scryer.db)");
+            eprintln!("  scryer-core tenders <bzp.json>                (scoring przetargow BZP + zapis do ontologii; SCRYER_OUT=csv)");
+            eprintln!("  scryer-core import <pliki...>               (leady lub ogłoszenia BZP + outbox → ontologia; SCRYER_DB=scryer.db)");
             eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
             eprintln!("  scryer-core search <fraza>                   (wyszukiwanie globalne: podmioty, domeny, osoby, przetargi, interakcje; SCRYER_LIMIT=20)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
@@ -212,14 +212,29 @@ fn db_path() -> std::path::PathBuf {
 fn cmd_import(paths: &[String]) {
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
     let mut total = 0usize;
+    let mut total_tenders = 0usize;
     for p in paths {
         let raw = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("nie mogę czytać {p}: {e}"));
-        match o.import_leads_json(&raw) {
-            Ok(n) => {
-                println!("  {p}: {n} leadów → ontologia");
-                total += n;
+        // Rozpoznaj format po kluczach: leady (email/leads) albo BZP (items/tytul).
+        match detect_import_format(&raw) {
+            Ok("leads") => match o.import_leads_json(&raw) {
+                Ok(n) => {
+                    println!("  {p}: {n} leadów → ontologia");
+                    total += n;
+                }
+                Err(e) => eprintln!("  {p}: BŁĄD {e}"),
+            },
+            Ok("bzp") => match o.import_bzp_json(&raw) {
+                Ok(n) => {
+                    println!("  {p}: {n} przetargów → ontologia");
+                    total_tenders += n;
+                }
+                Err(e) => eprintln!("  {p}: BŁĄD {e}"),
+            },
+            Ok(_) => {
+                eprintln!("  {p}: BŁĄD nieznany format JSON (oczekiwano leadów lub ogłoszeń BZP)")
             }
-            Err(e) => eprintln!("  {p}: BŁĄD {e}"),
+            Err(e) => eprintln!("  {p}: BŁĄD JSON: {e}"),
         }
     }
     // migracja outboxu → interakcje (suppression w grafie)
@@ -243,7 +258,7 @@ fn cmd_import(paths: &[String]) {
         }
     }
     println!(
-        "import: {total} podmiotów/kontaktów, {n_int} interakcji → {}",
+        "import: {total} podmiotów/kontaktów, {total_tenders} przetargów, {n_int} interakcji → {}",
         db_path().display()
     );
 }
@@ -324,6 +339,26 @@ fn cmd_ask(q: &str) {
             );
             std::process::exit(2);
         }
+    }
+}
+
+/// Rozpoznanie formatu pliku importu po kluczach JSON.
+fn detect_import_format(raw: &str) -> Result<&'static str, String> {
+    let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if let Some(arr) = v.as_array() {
+        let first = arr.first().and_then(|x| x.as_object());
+        return Ok(match first {
+            Some(obj) if obj.contains_key("email") => "leads",
+            Some(_) => "bzp",
+            None => "leads",
+        });
+    }
+    if v.get("leads").is_some() {
+        Ok("leads")
+    } else if v.get("items").is_some() || v.get("ogloszenia").is_some() {
+        Ok("bzp")
+    } else {
+        Ok("unknown")
     }
 }
 
@@ -537,6 +572,12 @@ fn cmd_tenders(path: &str) {
     }
     std::fs::write(&out, csv).expect("zapis CSV");
     println!("pasujących (>=8): {shown} | CSV → {out}");
+    // Zapis do lokalnej ontologii, żeby TUI/API/dQuery widziały przetargi.
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    match o.import_bzp_json(&raw) {
+        Ok(n) => println!("ontologia: {n} przetargów → {}", db_path().display()),
+        Err(e) => eprintln!("ontologia: BŁĄD {e}"),
+    }
 }
 
 fn cmd_send(path: &str) {

@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 88 testów jednostkowych, parser DNS testowany na
+1. **Code over claims** — 89 testów jednostkowych, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -50,9 +50,13 @@ SCRYER_DNS=9.9.9.9 SCRYER_DNS_WORKERS=16 scryer-core briefs seed/leads-demo.json
 # wersja silnika:
 scryer-core version
 
-# import danych do lokalnej ontologii (SQLite):
+# import danych do lokalnej ontologii (SQLite) — leady albo ogłoszenia BZP:
 scryer-core import seed/leads-demo.json
+scryer-core import bzp-ogloszenia.json
 scryer-core score-db
+
+# scoring przetargów BZP → CSV + zapis do lokalnej ontologii (widok Przetargi w TUI):
+scryer-core tenders bzp-ogloszenia.json
 
 # terminalowy dashboard (TUI) na lokalnej bazie:
 scryer-core tui
@@ -137,7 +141,7 @@ src/
 ├── enrich.rs   — pasywne wzbogacanie (alias na store::audit_all)
 ├── export.rs   — DnsAudit, briefy markdown, snapshot JSON
 ├── store.rs    — audit_domain/audit_all, trwałość JSON
-├── ontology.rs — ontologia SQLite (schemat, indeksy, migracje, recon)
+├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP, recon)
 ├── query.rs    — dQuery: język zapytań decyzyjnych + wyszukiwanie globalne
 ├── graphx.rs   — analityka grafu (mosty, komponenty, huby infrastruktury)
 ├── tui.rs      — terminalowy dashboard (Canvas → ANSI, crossterm)
