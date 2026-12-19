@@ -25,7 +25,11 @@ fn main() {
         Some("tenders") if args.len() >= 3 => cmd_tenders(&args[2]),
         Some("import") if args.len() >= 3 => cmd_import(&args[2..]),
         Some("ask") if args.len() >= 3 => cmd_ask(&args[2]),
+        Some("search") if args.len() >= 4 && (args[2] == "--web" || args[2] == "-w") => {
+            cmd_web(&args[3..].join(" "))
+        }
         Some("search") if args.len() >= 3 => cmd_search(&args[2..].join(" ")),
+        Some("web" | "internet") if args.len() >= 3 => cmd_web(&args[2..].join(" ")),
         Some("note") if args.len() >= 4 => cmd_note(&args[2], &args[3..].join(" ")),
         Some("export") if args.len() >= 3 => cmd_export(&args[2]),
         Some("sync-bzp") => cmd_sync_bzp(&args[2..]),
@@ -55,7 +59,8 @@ fn main() {
             eprintln!("  scryer-core sync-bip [--all] [--filter X] [--limit N]  (rejestr BIP gov.pl → podmioty/kontakty/domeny KSC)");
             eprintln!("  scryer-core talus <plik.jsonl|-> [--include-events]   (alerty Talus EDR → sygnały + link do podmiotu; scoring)");
             eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
-            eprintln!("  scryer-core search <fraza>                   (wyszukiwanie globalne: podmioty, domeny, osoby, przetargi, interakcje; SCRYER_LIMIT=20)");
+            eprintln!("  scryer-core search [--web] <fraza>           (globalne w DB albo --web: szukaj w internecie → DNS/WWW → ontologia)");
+            eprintln!("  scryer-core web <fraza>                      (wyszukiwanie internetowe: DDG + DNS + WWW → ontologia; alias: internet)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
             eprintln!("  scryer-core tui [--dump] [--view <nazwa>] [--size WxH]  (terminalowy dashboard na lokalnej DB)");
             eprintln!("  scryer-core serve                            (API HTTP; dashboard: scryer-core tui; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
@@ -277,6 +282,11 @@ fn cmd_import(paths: &[String]) {
 
 fn cmd_ask(q: &str) {
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    // "internet <fraza>", "web <fraza>", "google <fraza>" → wyszukiwanie w sieci
+    if let Some(phrase) = intel::internet_query(q) {
+        run_web_search(&o, phrase);
+        return;
+    }
     // Składnia dQuery ([...], ! / -) idzie wprost do parsera zapytań — inaczej
     // NL-plan łapie np. "limit 5" jako filtr populacji.
     let is_dquery =
@@ -693,6 +703,60 @@ fn detect_import_format(raw: &str) -> Result<&'static str, String> {
 }
 
 /// Wyszukiwanie globalne po wszystkich obiektach ontologii (z polskimi znakami).
+fn cmd_web(phrase: &str) {
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    run_web_search(&o, phrase);
+}
+
+/// Wyszukiwanie internetowe (DDG lub SCRYER_SEARCH_KEY) → domeny → DNS/WWW → ontologia.
+fn run_web_search(o: &ontology::Ontology, phrase: &str) {
+    match intel::internet_search(o, phrase) {
+        Ok(out) => {
+            if let Some(s) = out["said"].as_str() {
+                if !s.is_empty() {
+                    println!("AI: {s}");
+                }
+            }
+            let count = out["count"].as_i64().unwrap_or(0);
+            println!("internet: {phrase} → wyników: {count} (zapisane w ontologii)");
+            if count == 0 {
+                if let Some(err) = out["web"]["error"].as_str() {
+                    eprintln!("  błąd wyszukiwarki: {err}");
+                } else {
+                    println!("  brak wyników (spróbuj innej frazy)");
+                }
+                return;
+            }
+            if let Some(items) = out["items"].as_array() {
+                for it in items {
+                    let dom = it["domain"].as_str().unwrap_or("-");
+                    let title = it["title"].as_str().unwrap_or("");
+                    let mx = if it["mx"].as_bool().unwrap_or(false) {
+                        format!("MX:{}", it["mx_provider"].as_str().unwrap_or("tak"))
+                    } else {
+                        "brak-MX".to_string()
+                    };
+                    let dmarc = if it["dmarc"].is_string() {
+                        "DMARC"
+                    } else {
+                        "brak-DMARC"
+                    };
+                    let https = match it["https"].as_bool() {
+                        Some(true) => "HTTPS",
+                        Some(false) => "brak-HTTPS",
+                        None => "HTTPS=?",
+                    };
+                    println!("  [{mx} · {dmarc} · {https}] {dom} — {title}");
+                    if let Some(url) = it["url"].as_str() {
+                        println!("      {url}");
+                    }
+                }
+            }
+        }
+        Err(e) => eprintln!("błąd wyszukiwania internetowego: {e}"),
+    }
+}
+
 fn cmd_search(phrase: &str) {
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
     let limit: usize = std::env::var("SCRYER_LIMIT")
@@ -720,24 +784,12 @@ fn cmd_search(phrase: &str) {
 }
 
 fn persist_report(o: &ontology::Ontology, rep: &serde_json::Value) {
-    // identyczna logika persistu jak w server::persist_discovery (CLI skrót)
-    let dom = rep["domain"].as_str().unwrap_or("");
-    if dom.is_empty() {
-        return;
+    scryer_core::server::persist_discovery(o, rep);
+    if let Some(dom) = rep["domain"].as_str() {
+        if !dom.is_empty() {
+            o.log_audyt("cli-ai", "recon", dom);
+        }
     }
-    let dns = &rep["dns"];
-    let pid = o.podmiot_id_by_domena(dom);
-    let has_mail = dns["has_mail"].as_bool().unwrap_or(false);
-    let _ = match pid {
-        Some(p) => o.upsert_domena(dom, has_mail, p),
-        None => o.upsert_domena_free(dom, has_mail),
-    };
-    o.set_domena_mail(
-        dom,
-        dns["spf"].as_array().and_then(|a| a[0].as_str()),
-        dns["dmarc"].as_array().and_then(|a| a[0].as_str()),
-    );
-    o.log_audyt("cli-ai", "recon", dom);
 }
 
 /// jednolinijkowy wydruk podmiotu/interakcji z JSON wyniku AI
@@ -771,22 +823,11 @@ fn cmd_discover(q: &str) {
     println!("discovery: {} (kind: {:?})", query.phrase, query.kind);
     let rep = discovery::discover(&query);
 
-    // zapis do ontologii
+    // zapis do ontologii (pełny persist: domeny, wskaźniki, meta, audyt)
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
     let dom = rep["domain"].as_str().unwrap_or("");
     if !dom.is_empty() {
-        let dns = &rep["dns"];
-        let pid = o.podmiot_id_by_domena(dom);
-        let has_mail = dns["has_mail"].as_bool().unwrap_or(false);
-        let _ = match pid {
-            Some(p) => o.upsert_domena(dom, has_mail, p),
-            None => o.upsert_domena_free(dom, has_mail),
-        };
-        o.set_domena_mail(
-            dom,
-            dns["spf"].as_array().and_then(|a| a[0].as_str()),
-            dns["dmarc"].as_array().and_then(|a| a[0].as_str()),
-        );
+        scryer_core::server::persist_discovery(&o, &rep);
         o.log_audyt("cli", "discover", dom);
     }
 

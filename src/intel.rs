@@ -200,6 +200,30 @@ fn external_intent(raw: &str) -> Option<String> {
     None
 }
 
+/// Rozpoznaj jawne polecenie wyszukiwania w internecie:
+/// `internet X`, `web X`, `google X`, `w sieci X`, `szukaj w internecie X`.
+/// Zwraca frazę do wyszukania (bez prefiksu).
+pub fn internet_query(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let lower = fold(t);
+    for p in [
+        "szukaj w internecie ",
+        "w internecie ",
+        "internet ",
+        "web ",
+        "google ",
+        "w sieci ",
+    ] {
+        if lower.starts_with(p) {
+            let rest = t[p.len()..].trim();
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
 /// Główny entry: NL → Plan. Deterministyczny, przetestowany.
 pub fn plan(raw: &str) -> Plan {
     let q = fold(raw.trim());
@@ -865,6 +889,18 @@ mod tests {
     fn kto_dostal_maila() {
         let p = plan("kto dostał maila");
         assert_eq!(p.target, Target::Interakcje);
+    }
+
+    #[test]
+    fn jawne_polecenie_internet() {
+        assert_eq!(
+            internet_query("internet wodociagi szczecin"),
+            Some("wodociagi szczecin")
+        );
+        assert_eq!(internet_query("WEB szpital krakow"), Some("szpital krakow"));
+        assert_eq!(internet_query("szukaj w internecie zwik"), Some("zwik"));
+        assert_eq!(internet_query("internet "), None);
+        assert_eq!(internet_query("wodociagi"), None);
     }
 
     #[test]

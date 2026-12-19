@@ -1306,6 +1306,11 @@ impl App {
             KeyCode::Char('?') => self.modal = Some(help_modal()),
             KeyCode::Char('r') => self.reload(o),
             KeyCode::Char(':') => self.switch_view(View::Zapytanie),
+            KeyCode::Char('i') => {
+                self.switch_view(View::Zapytanie);
+                self.query_input = "internet ".into();
+                self.query_hist_pos = None;
+            }
             KeyCode::Char(c @ '1'..='7') => {
                 let i = (c as u8 - b'1') as usize;
                 self.switch_view(View::ALL[i]);
@@ -1447,6 +1452,58 @@ impl App {
         }
         self.query_hist_pos = None;
         self.query_scroll = 0;
+        // "internet <fraza>" / "web <fraza>" → wyszukiwanie w sieci (DDG + DNS/WWW → ontologia)
+        if let Some(phrase) = crate::intel::internet_query(&q) {
+            self.query_result.clear();
+            self.query_error = None;
+            match crate::intel::internet_search(o, phrase) {
+                Ok(out) => {
+                    let items: Vec<serde_json::Value> =
+                        out["items"].as_array().cloned().unwrap_or_default();
+                    self.query_result = items
+                        .iter()
+                        .map(|it| {
+                            let mx = if it["mx"].as_bool().unwrap_or(false) {
+                                format!("MX:{}", it["mx_provider"].as_str().unwrap_or("tak"))
+                            } else {
+                                "brak-MX".into()
+                            };
+                            let dmarc = if it["dmarc"].is_string() {
+                                "DMARC"
+                            } else {
+                                "brak-DMARC"
+                            };
+                            let https = match it["https"].as_bool() {
+                                Some(true) => "HTTPS",
+                                Some(false) => "brak-HTTPS",
+                                None => "HTTPS=?",
+                            };
+                            format!(
+                                "{} | {} | {mx} {dmarc} {https}",
+                                it["domain"].as_str().unwrap_or("-"),
+                                it["title"].as_str().unwrap_or("")
+                            )
+                        })
+                        .collect();
+                    let n = self.query_result.len();
+                    if n == 0 {
+                        let why = out["web"]["error"]
+                            .as_str()
+                            .map(|e| format!("błąd wyszukiwarki: {e}"))
+                            .unwrap_or_else(|| "brak wyników — spróbuj innej frazy".into());
+                        self.query_error = Some(why);
+                    }
+                    self.reload(o);
+                    self.status = format!("internet: „{phrase}” → {n} domen (zapisane w DB)");
+                    self.status_kind = if n > 0 { 1 } else { 0 };
+                }
+                Err(e) => {
+                    self.query_result.clear();
+                    self.query_error = Some(format!("błąd internetu: {e}"));
+                }
+            }
+            return;
+        }
         match query::parse(&q) {
             Ok(parsed) => match query::run(o, &parsed) {
                 Ok(rows) => {
@@ -2568,7 +2625,7 @@ impl App {
 
     fn draw_query(&self, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         // podpowiedzi / gramatyka
-        let hint_h = 7i32.min(h / 3);
+        let hint_h = 8i32.min(h / 3);
         if hint_h >= 4 {
             c.panel(
                 x,
@@ -2584,6 +2641,7 @@ impl App {
                 "przetargi[cpv=72*,status=nowy] limit 20",
                 "podmioty[sektor=wodociagi] !interakcje[email_sent,since=30d]",
                 "interakcje[typ=email_sent,since=7d] limit 50",
+                "internet wodociagi szczecin — szukaj w sieci (DDG + DNS/WWW → DB)",
             ];
             for (i, htxt) in hints.iter().take((hint_h - 2).max(0) as usize).enumerate() {
                 c.put(
@@ -3330,6 +3388,11 @@ fn help_modal() -> Modal {
         ),
         ln(
             "  :                          widok zapytań dQuery",
+            TEXT,
+            false,
+        ),
+        ln(
+            "  i                          internet: wpisz frazę i Enter (DDG + DNS/WWW → baza)",
             TEXT,
             false,
         ),

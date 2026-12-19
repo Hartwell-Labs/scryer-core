@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 97 testów jednostkowych, parser DNS testowany na
+1. **Code over claims** — 98 testów jednostkowych, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -81,8 +81,14 @@ scryer-core tui
 # podgląd jednej klatki jako tekst (bez terminala, np. w CI):
 scryer-core tui --dump --view pulpit --size 136x44
 
-# wyszukiwanie globalne (podmioty, domeny, osoby, przetargi, interakcje;
-# bez polskich znaków — "paczkow" znajdzie "Paczków"):
+# wyszukiwanie w internecie (DuckDuckGo, bez klucza; opcjonalnie SCRYER_SEARCH_KEY):
+# wyniki → unikalne domeny → DNS (MX/DMARC) + audyt WWW → zapis do ontologii
+scryer-core web "wodociagi szczecin"
+scryer-core ask "internet zwik szczecin"
+scryer-core search --web "szpital krakow"
+
+# wyszukiwanie globalne w lokalnej bazie (podmioty, domeny, osoby, przetargi,
+# interakcje, notatki, sygnały; bez polskich znaków — "paczkow" = "Paczków"):
 scryer-core search paczkow
 
 # dQuery: każdy obiekt + pełnotekstowy filtr szukaj= (cudzysłów = fraza ze spacją):
@@ -112,9 +118,12 @@ filtrami (`t`, `d`, `f`), sortowaniem (`s`) i panelem szczegółów (`Enter`).
 - **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`);
   obiekty: podmioty, domeny, osoby, przetargi, interakcje, notatki, sygnały; filtr `szukaj=`
   działa pełnotekstowo, także bez polskich znaków.
+- **Internet w TUI** — w widoku Zapytanie wpisz `internet <fraza>` (albo `web <fraza>`)
+  i naciśnij `Enter`: szuka w DuckDuckGo, sprawdza DNS/WWW znalezionych domen,
+  zapisuje je do bazy i wyświetla listę. Klawisz `i` otwiera widok z gotowym prefiksem.
 
 Klawisze: `1`–`7` lub `Tab` — widoki, `↑↓`/`j k` — wybór, `Enter` — szczegóły,
-`/` — szukaj, `t`/`d`/`f`/`s` — filtry/sort, `c` — czyść, `:` — dQuery,
+`/` — szukaj, `i` — internet, `t`/`d`/`f`/`s` — filtry/sort, `c` — czyść, `:` — dQuery,
 `r` — odśwież, `?` — pomoc, `q` lub `Ctrl+C` — wyjście.
 
 Baza ma indeksy pod zapytania i dashboard (`podmiot_id`, `tier_score`, `ts`,

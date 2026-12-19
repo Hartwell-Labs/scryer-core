@@ -808,15 +808,10 @@ async fn api_ai(State(s): State<S>, Json(body): Json<AiBody>) -> ApiResult {
     use crate::intel::{self, Target};
 
     let plan = intel::plan(&body.q);
-    // "internet <frazа>" = jawne wymuszenie OSINT (jak przycisk net)
-    let foldq = crate::ontology::fold_str(&body.q);
-    let strip_prefix = foldq.starts_with("internet ");
-    let search_phrase: &str = if strip_prefix {
-        body.q["internet ".len()..].trim()
-    } else {
-        body.q.as_str()
-    };
-    let force_internet = body.mode.as_deref() == Some("internet") || strip_prefix;
+    // "internet/web <fraza>" = jawne wymuszenie OSINT
+    let explicit = intel::internet_query(&body.q);
+    let search_phrase: &str = explicit.unwrap_or(body.q.as_str());
+    let force_internet = body.mode.as_deref() == Some("internet") || explicit.is_some();
     let is_external = plan.target == Target::External;
     // HYBRID: fraza bez predykatorów (albo wymuszona) → internet;
     // fraza z predykatorami → LOKAL + INTERNET równolegle
@@ -1053,7 +1048,7 @@ async fn api_discover(State(s): State<S>, Json(body): Json<DiscoverBody>) -> Api
 }
 
 /// Zapis wyników discovery do ontologii (idempotentny).
-fn persist_discovery(onto: &crate::ontology::Ontology, rep: &Value) {
+pub fn persist_discovery(onto: &crate::ontology::Ontology, rep: &Value) {
     let dom = rep["domain"].as_str().unwrap_or("");
     if dom.is_empty() {
         return;
