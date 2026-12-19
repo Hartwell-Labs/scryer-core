@@ -2,7 +2,7 @@
 //!
 //! Gramatyka (deterministyczna, bez LLM; audit-ready):
 //!   <obiekt>[filtr1,filtr2...] [<obiekt2>[...]] [!<obiekt2>[...]] [limit N]
-//! Obiekty: podmioty | domeny | osoby | przetargi | interakcje
+//! Obiekty: podmioty | domeny | osoby | przetargi | interakcje | notatki
 //! Filtry:  klucz=wartość | klucz>liczba | klucz<liczba | klucz~fragment
 //!          klucz>=liczba | klucz<=liczba | wildcard: cpv=72*
 //!          szukaj=fraza — pełnotekstowo po wszystkich polach obiektu
@@ -189,7 +189,9 @@ fn where_for(
                                 OR fold_search(COALESCE(o.telefon,''),{p}))) \
                      OR EXISTS (SELECT 1 FROM domena d WHERE d.podmiot_id=p.id \
                            AND (fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
-                                OR fold_search(COALESCE(d.spf,''),{p}))))"
+                                OR fold_search(COALESCE(d.spf,''),{p}))) \
+                     OR EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id=p.id \
+                           AND fold_search(n.tresc,{p})))"
                 ),
                 "domeny" => format!(
                     "(fold_search(d.nazwa,{p}) OR fold_search(COALESCE(d.dmarc,''),{p}) \
@@ -211,6 +213,10 @@ fn where_for(
                      OR fold_search(COALESCE(i.typ,''),{p}) OR fold_search(COALESCE(i.wynik,''),{p}) \
                      OR fold_search(COALESCE(i.ref_id,''),{p}))"
                 ),
+                "notatki" => format!(
+                    "(fold_search(n.tresc,{p}) OR fold_search(COALESCE(n.autor,''),{p}) \
+                     OR fold_search(p.nazwa,{p}))"
+                ),
                 other => return Err(format!("nieznany obiekt: {other}")),
             };
             conds.push(cond);
@@ -225,6 +231,14 @@ fn where_for(
                     .parse()
                     .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
                 conds.push(format!("i.ts >= unixepoch() - {}", days * 86400));
+                continue;
+            }
+            ("notatki", "since", '=') => {
+                let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let days: i64 = digits
+                    .parse()
+                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                conds.push(format!("n.ts >= unixepoch() - {}", days * 86400));
                 continue;
             }
             ("podmioty", "tier", '=') => {
@@ -274,6 +288,9 @@ fn where_for(
             ("interakcje", "kierunek", '=') => ("i.kierunek", "=", true),
             ("interakcje", "email", '=' | '~') => ("i.email", op_sql(f), true),
             ("interakcje", "temat", '=' | '~') => ("i.temat", op_sql(f), true),
+            ("notatki", "tresc" | "tekst", '=' | '~') => ("n.tresc", op_sql(f), true),
+            ("notatki", "autor", '=' | '~') => ("n.autor", op_sql(f), true),
+            ("notatki", "podmiot" | "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
             _ => return Err(format!("nieznany filtr {}{} dla {}", f.key, f.op, object)),
         };
         if text {
@@ -328,6 +345,36 @@ fn link_exists(main: &str, term: &str) -> Result<&'static str, String> {
         }
         ("podmioty", "osoby") => {
             "EXISTS (SELECT 1 FROM osoba o WHERE o.podmiot_id = p.id AND ({W}))"
+        }
+        ("podmioty", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id = p.id AND ({W}))"
+        }
+        ("domeny", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id = d.podmiot_id AND ({W}))"
+        }
+        ("osoby", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n WHERE n.podmiot_id = o.podmiot_id AND ({W}))"
+        }
+        ("przetargi", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n JOIN podmiot p ON p.id = n.podmiot_id WHERE p.nazwa = t.org AND ({W}))"
+        }
+        ("interakcje", "notatki") => {
+            "EXISTS (SELECT 1 FROM notatka n JOIN podmiot p ON p.id = n.podmiot_id WHERE n.podmiot_id = i.podmiot_id AND ({W}))"
+        }
+        ("notatki", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p WHERE p.id = n.podmiot_id AND ({W}))"
+        }
+        ("notatki", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE d.podmiot_id = n.podmiot_id AND ({W}))"
+        }
+        ("notatki", "osoby") => {
+            "EXISTS (SELECT 1 FROM osoba o JOIN podmiot p ON p.id = o.podmiot_id WHERE o.podmiot_id = n.podmiot_id AND ({W}))"
+        }
+        ("notatki", "przetargi") => {
+            "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = n.podmiot_id AND ({W}))"
+        }
+        ("notatki", "interakcje") => {
+            "EXISTS (SELECT 1 FROM interakcja i WHERE i.podmiot_id = n.podmiot_id AND ({W}))"
         }
         ("domeny", "osoby") => {
             "EXISTS (SELECT 1 FROM osoba o WHERE o.podmiot_id = d.podmiot_id AND ({W}))"
@@ -419,6 +466,10 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
              COALESCE(i.wynik,''), COALESCE(i.ref_id,'') \
              FROM interakcja i WHERE {w}"
         ),
+        "notatki" => format!(
+            "SELECT n.ts, COALESCE(n.autor,''), COALESCE(p.nazwa,''), n.tresc \
+             FROM notatka n JOIN podmiot p ON p.id = n.podmiot_id WHERE {w}"
+        ),
         other => return Err(format!("nieznany obiekt: {other}")),
     };
 
@@ -448,6 +499,7 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
         "osoby" => " ORDER BY p.nazwa, o.email",
         "przetargi" => " ORDER BY COALESCE(t.match_score,0) DESC, t.deadline, t.tytul",
         "interakcje" => " ORDER BY i.ts DESC",
+        "notatki" => " ORDER BY n.ts DESC",
         _ => "",
     };
     sql.push_str(order);
@@ -488,7 +540,14 @@ pub fn search_all(
     phrase: &str,
     limit: usize,
 ) -> Result<Vec<(&'static str, Vec<String>)>, String> {
-    let objects = ["podmioty", "domeny", "osoby", "przetargi", "interakcje"];
+    let objects = [
+        "podmioty",
+        "domeny",
+        "osoby",
+        "przetargi",
+        "interakcje",
+        "notatki",
+    ];
     let mut out = Vec::with_capacity(objects.len());
     for obj in objects {
         let q = Query {
@@ -706,5 +765,23 @@ mod tests {
         assert_eq!(map["podmioty"].len(), 1);
         assert_eq!(map["domeny"].len(), 1);
         assert_eq!(map["osoby"].len(), 1);
+
+        // notatki analityka: dodawanie, filtr, link i wyszukiwanie
+        let pid: i64 = o
+            .conn()
+            .query_row("SELECT id FROM podmiot LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        o.add_notatka(pid, "analityk", "Spotkanie w sprawie pilotażu")
+            .unwrap();
+        let q = parse("notatki[tresc~pilota] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let q = parse("podmioty[szukaj=pilota] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1, "szuka też po notatkach");
+        let q = parse("podmioty[szukaj=police] notatki[tresc~pilota] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let sections = search_all(&o, "pilota", 10).unwrap();
+        let map: std::collections::HashMap<_, _> = sections.into_iter().collect();
+        assert_eq!(map["notatki"].len(), 1);
+        assert_eq!(map["podmioty"].len(), 1);
     }
 }

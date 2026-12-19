@@ -24,6 +24,9 @@ fn main() {
         Some("import") if args.len() >= 3 => cmd_import(&args[2..]),
         Some("ask") if args.len() >= 3 => cmd_ask(&args[2]),
         Some("search") if args.len() >= 3 => cmd_search(&args[2..].join(" ")),
+        Some("note") if args.len() >= 4 => cmd_note(&args[2], &args[3..].join(" ")),
+        Some("export") if args.len() >= 3 => cmd_export(&args[2]),
+        Some("sync-bzp") => cmd_sync_bzp(&args[2..]),
         Some("viz") => cmd_viz(),
         Some("tui") => cmd_tui(&args[2..]),
         Some("serve") => cmd_serve(),
@@ -42,6 +45,9 @@ fn main() {
             eprintln!("  scryer-core report                            (statystyki kampanii z outbox.jsonl)");
             eprintln!("  scryer-core tenders <bzp.json>                (scoring przetargow BZP + zapis do ontologii; SCRYER_OUT=csv)");
             eprintln!("  scryer-core import <pliki...>               (leady lub ogłoszenia BZP + outbox → ontologia; SCRYER_DB=scryer.db)");
+            eprintln!("  scryer-core sync-bzp [--days N] [--limit N]  (pobierz ogłoszenia z API BZP → przetargi + podmioty; SCRYER_BZP_*)");
+            eprintln!("  scryer-core note <id|nazwa> <treść>          (dodaj notatkę analityka do podmiotu; audyt + wyszukiwanie)");
+            eprintln!("  scryer-core export <katalog>                 (eksport JSONL wszystkich tabel + manifest sha256)");
             eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
             eprintln!("  scryer-core search <fraza>                   (wyszukiwanie globalne: podmioty, domeny, osoby, przetargi, interakcje; SCRYER_LIMIT=20)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
@@ -328,7 +334,14 @@ fn cmd_ask(q: &str) {
             }
         }
         "stats" => {
-            for t in ["podmiot", "domena", "osoba", "przetarg", "interakcja"] {
+            for t in [
+                "podmiot",
+                "domena",
+                "osoba",
+                "przetarg",
+                "interakcja",
+                "notatka",
+            ] {
                 let n: i64 = o.count_table(t).unwrap_or_else(|e| panic!("{e}"));
                 println!("  {t}: {n}");
             }
@@ -338,6 +351,159 @@ fn cmd_ask(q: &str) {
                 "nieznane zapytanie: {other}. Dostępne: hot-nodmarc | bez-kontaktu-30d | stats"
             );
             std::process::exit(2);
+        }
+    }
+}
+
+fn cmd_note(target: &str, tresc: &str) {
+    if tresc.trim().is_empty() {
+        eprintln!("note: pusta treść");
+        std::process::exit(2);
+    }
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    match o.resolve_podmiot(target) {
+        Ok(Some((id, nazwa))) => match o.add_notatka(id, "cli", tresc) {
+            Ok(nid) => println!("notatka #{nid} → {nazwa} (id={id})"),
+            Err(e) => {
+                eprintln!("note: {e}");
+                std::process::exit(1);
+            }
+        },
+        Ok(None) => {
+            eprintln!("note: nie znaleziono podmiotu: {target}");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("note: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn cmd_export(dir: &str) {
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    match o.export_jsonl(Path::new(dir)) {
+        Ok(manifest) => {
+            println!("eksport JSONL → {dir}/");
+            if let Some(files) = manifest["files"].as_object() {
+                for (name, meta) in files {
+                    println!(
+                        "  {name:16} rows={:<6} sha256={}",
+                        meta["rows"].as_u64().unwrap_or(0),
+                        meta["sha256"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            println!("manifest: {dir}/manifest.json (+ manifest.sha256)");
+        }
+        Err(e) => {
+            eprintln!("export: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Pobierz ogłoszenia BZP z publicznego API i zapisz do ontologii.
+fn cmd_sync_bzp(args: &[String]) {
+    let mut days: u32 = std::env::var("SCRYER_BZP_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7);
+    let mut limit: usize = std::env::var("SCRYER_BZP_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    let mut min_score: u32 = std::env::var("SCRYER_BZP_MIN_SCORE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
+    let mut notice_type =
+        std::env::var("SCRYER_BZP_NOTICE_TYPE").unwrap_or_else(|_| "ContractNotice".into());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--days" if i + 1 < args.len() => {
+                days = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("sync-bzp: zły --days");
+                    std::process::exit(2);
+                });
+                i += 1;
+            }
+            "--limit" if i + 1 < args.len() => {
+                limit = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("sync-bzp: zły --limit");
+                    std::process::exit(2);
+                });
+                i += 1;
+            }
+            "--min-score" if i + 1 < args.len() => {
+                min_score = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("sync-bzp: zły --min-score");
+                    std::process::exit(2);
+                });
+                i += 1;
+            }
+            "--type" if i + 1 < args.len() => {
+                notice_type = args[i + 1].clone();
+                i += 1;
+            }
+            other => {
+                eprintln!("sync-bzp: nieznany argument: {other}");
+                eprintln!("użycie: scryer-core sync-bzp [--days N] [--limit N] [--min-score N] [--type ContractNotice]");
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    println!("BZP: pobieram ogłoszenia ({notice_type}, ostatnie {days} dni, limit {limit})...");
+    let tenders = match bzp::fetch_recent(days, limit, &notice_type) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("sync-bzp: {e}");
+            std::process::exit(1);
+        }
+    };
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    if let Err(e) = o.import_tenders(&tenders) {
+        eprintln!("sync-bzp: zapis: {e}");
+        std::process::exit(1);
+    }
+    let mut scored: Vec<(u32, &bzp::Tender)> =
+        tenders.iter().map(|t| (bzp::score(t).score, t)).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    let mut leads = 0usize;
+    for (sc, t) in &scored {
+        if *sc >= min_score
+            && !t.org.trim().is_empty()
+            && o.ensure_podmiot_from_org(&t.org, &t.nip, &t.city, &t.province)
+                .is_ok()
+        {
+            leads += 1;
+        }
+    }
+    let summary = format!(
+        "{} ogłoszeń, {} podmiotów (score>={}), BZP API",
+        tenders.len(),
+        leads,
+        min_score
+    );
+    o.log_audyt("cli", "sync-bzp", &summary);
+    println!(
+        "sync-bzp: {} przetargów → ontologia | {summary}",
+        tenders.len()
+    );
+    for (sc, t) in scored.iter().take(10) {
+        if *sc >= min_score {
+            println!(
+                "  [{:>2} {}] {} — {}",
+                sc,
+                bzp::tier(&bzp::Match {
+                    score: *sc,
+                    reasons: Vec::new()
+                }),
+                t.org,
+                t.title
+            );
         }
     }
 }

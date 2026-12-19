@@ -128,6 +128,7 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
         .route("/api/podmiot/:id", get(api_podmiot))
         .route("/api/query", post(api_query))
         .route("/api/search", get(api_search))
+        .route("/api/notatka", post(api_notatka))
         .route("/api/tenders", get(api_tenders))
         .route("/api/graph", get(api_graph))
         .route("/api/graph/stats", get(api_graph_stats))
@@ -154,14 +155,14 @@ pub async fn serve(db: PathBuf, host: &str, port: u16) -> Result<(), String> {
             "WYŁĄCZONA — ustaw SCRYER_TOKEN, by chronić API (obowiązkowe przy SCRYER_HOST=0.0.0.0)"
         }
     );
-    println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/search /api/tenders /api/graph /api/graph/stats /api/graph/bridges /api/graph/path /api/timeline /api/ai /api/discover /api/attack-surface");
+    println!("  endpointy: /api/health /api/version /api/stats /api/podmioty /api/podmiot/:id /api/query /api/search /api/notatka /api/tenders /api/graph /api/graph/stats /api/graph/bridges /api/graph/path /api/timeline /api/ai /api/discover /api/attack-surface");
     println!("  dashboard: scryer-core tui  (terminalowy, lokalna baza)");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
 
 /// HTTP nie serwuje już dashboardu HTML — tymczasowe API + informacja o TUI.
 async fn index() -> &'static str {
-    "Scryer — dashboard jest teraz w terminalu: uruchom `scryer-core tui`.\nHTTP API: /api/health /api/version /api/stats /api/podmioty /api/query /api/search /api/tenders /api/graph /api/timeline /api/attack-surface\n"
+    "Scryer — dashboard jest teraz w terminalu: uruchom `scryer-core tui`.\nHTTP API: /api/health /api/version /api/stats /api/podmioty /api/query /api/search /api/notatka /api/tenders /api/graph /api/timeline /api/attack-surface\n"
 }
 
 // --------------------------------------------------------------- health ---
@@ -431,9 +432,20 @@ async fn api_podmiot(State(s): State<S>, AxPath(id): AxPath<i64>) -> ApiResult {
         rows
     };
 
-    Ok(Json(
-        json!({ "podmiot": pod, "domeny": doms, "osoby": osoby, "interakcje": inter }),
-    ))
+    let notatki: Vec<Value> = onto
+        .notatki_for(id)
+        .map_err(err500)?
+        .into_iter()
+        .map(|(ts, autor, tresc)| json!({ "ts": ts, "autor": autor, "tresc": tresc }))
+        .collect();
+
+    Ok(Json(json!({
+        "podmiot": pod,
+        "domeny": doms,
+        "osoby": osoby,
+        "interakcje": inter,
+        "notatki": notatki
+    })))
 }
 
 // ---------------------------------------------------------------- query ---
@@ -448,6 +460,42 @@ async fn api_query(State(s): State<S>, Json(body): Json<QueryBody>) -> ApiResult
     let parsed = query::parse(&body.q).map_err(err400)?;
     let rows = query::run(&onto, &parsed).map_err(err400)?;
     Ok(Json(json!({ "count": rows.len(), "rows": rows })))
+}
+
+// -------------------------------------------------------------- notatka ---
+
+#[derive(Deserialize)]
+struct NotatkaBody {
+    podmiot_id: i64,
+    tresc: String,
+    #[serde(default)]
+    autor: Option<String>,
+}
+
+async fn api_notatka(State(s): State<S>, Json(body): Json<NotatkaBody>) -> ApiResult {
+    if body.tresc.trim().is_empty() {
+        return Err(err400("pusta treść notatki"));
+    }
+    let onto = lock_onto(&s);
+    let exists: bool = onto
+        .conn()
+        .query_row(
+            "SELECT 1 FROM podmiot WHERE id=?1",
+            rusqlite::params![body.podmiot_id],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !exists {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            format!("podmiot {}: brak", body.podmiot_id),
+        ));
+    }
+    let autor = body.autor.unwrap_or_else(|| "api".into());
+    let id = onto
+        .add_notatka(body.podmiot_id, &autor, &body.tresc)
+        .map_err(err500)?;
+    Ok(Json(json!({ "id": id, "podmiot_id": body.podmiot_id })))
 }
 
 // --------------------------------------------------------------- search ---

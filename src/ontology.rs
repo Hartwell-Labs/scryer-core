@@ -11,6 +11,7 @@
 //! 3. LLM/agent pisze WYŁĄCZNIE przez akcje — nigdy prosto do tabel.
 
 use rusqlite::{params, Connection, Result as SqlResult};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub struct Ontology {
@@ -480,8 +481,13 @@ impl Ontology {
     /// Liczy scoring dopasowania (bzp::score) i zapisuje match_score. Idempotentny.
     pub fn import_bzp_json(&self, raw: &str) -> Result<usize, String> {
         let tenders = crate::bzp::load(raw).map_err(|e| format!("JSON BZP: {e}"))?;
+        self.import_tenders(&tenders)
+    }
+
+    /// Zapis listy przetargów (np. z konektora BZP) do ontologii. Idempotentny.
+    pub fn import_tenders(&self, tenders: &[crate::bzp::Tender]) -> Result<usize, String> {
         let mut n = 0usize;
-        for t in &tenders {
+        for t in tenders {
             let m = crate::bzp::score(t);
             self.upsert_przetarg(
                 &t.title,
@@ -497,6 +503,179 @@ impl Ontology {
         Ok(n)
     }
 
+    /// Podmiot-zamawiający z ogłoszenia BZP: znajdź lub utwórz (po NIP, potem nazwa+miasto).
+    /// Idempotentny; źródło = "BZP".
+    pub fn ensure_podmiot_from_org(
+        &self,
+        nazwa: &str,
+        nip: &str,
+        miasto: &str,
+        wojewodztwo: &str,
+    ) -> SqlResult<i64> {
+        let nazwa = nazwa.trim();
+        if nazwa.is_empty() {
+            return Err(rusqlite::Error::InvalidParameterName("pusta nazwa".into()));
+        }
+        let nip = nip.trim();
+        if !nip.is_empty() {
+            return self.upsert_podmiot(&NewPodmiot {
+                nazwa: nazwa.to_string(),
+                nip: nip.to_string(),
+                sektor: "bzp".into(),
+                wojewodztwo: wojewodztwo.to_string(),
+                miasto: miasto.to_string(),
+                pop: 0,
+                zrodla: "BZP".into(),
+            });
+        }
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM podmiot WHERE fold(nazwa)=fold(?1)
+                 AND COALESCE(miasto,'')=COALESCE(?2,'') LIMIT 1",
+                params![nazwa, miasto],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+        self.upsert_podmiot(&NewPodmiot {
+            nazwa: nazwa.to_string(),
+            nip: String::new(),
+            sektor: "bzp".into(),
+            wojewodztwo: wojewodztwo.to_string(),
+            miasto: miasto.to_string(),
+            pop: 0,
+            zrodla: "BZP".into(),
+        })
+    }
+
+    /// Notatka analityka do podmiotu (kinetyka: zapis z audytem, wyszukiwalny).
+    pub fn add_notatka(&self, podmiot_id: i64, autor: &str, tresc: &str) -> SqlResult<i64> {
+        self.conn.execute(
+            "INSERT INTO notatka (podmiot_id, ts, autor, tresc) VALUES (?1, ?2, ?3, ?4)",
+            params![podmiot_id, now_secs(), autor, tresc.trim()],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.log_audyt(
+            autor,
+            "notatka",
+            &format!("podmiot_id={podmiot_id} notatka_id={id}: {}", tresc.trim()),
+        );
+        Ok(id)
+    }
+
+    /// Notatki podmiotu, od najnowszej: (ts, autor, tresc).
+    pub fn notatki_for(&self, podmiot_id: i64) -> SqlResult<Vec<(i64, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ts, COALESCE(autor,''), tresc FROM notatka
+             WHERE podmiot_id=?1 ORDER BY ts DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![podmiot_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Znajdź podmiot po id albo po nazwie (fold, fragment) — do akcji CLI.
+    pub fn resolve_podmiot(&self, id_or_name: &str) -> SqlResult<Option<(i64, String)>> {
+        if let Ok(id) = id_or_name.trim().parse::<i64>() {
+            return self
+                .conn
+                .query_row(
+                    "SELECT id, nazwa FROM podmiot WHERE id=?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map(Some)
+                .or(Ok(None));
+        }
+        let needle = fold_str(id_or_name.trim());
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT id, nazwa FROM podmiot WHERE fold(nazwa) LIKE '%' || ?1 || '%'
+                 ORDER BY LENGTH(nazwa) LIMIT 1",
+                params![needle],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or(Ok(None))
+    }
+
+    /// Eksport dowodowy: wszystkie tabele do JSONL + manifest sha256.
+    /// Zapisy w kolejności id; zwraca manifest (zapisany też do manifest.json).
+    pub fn export_jsonl(&self, dir: &Path) -> Result<serde_json::Value, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let tables = [
+            "podmiot",
+            "domena",
+            "osoba",
+            "przetarg",
+            "interakcja",
+            "wskaznik",
+            "notatka",
+            "audyt",
+        ];
+        let mut files = serde_json::Map::new();
+        for table in tables {
+            let sql = format!("SELECT * FROM {table} ORDER BY id");
+            let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let mut lines = String::new();
+            let mut count = 0usize;
+            let rows = stmt
+                .query_map([], |r| {
+                    let mut obj = serde_json::Map::new();
+                    for (i, name) in names.iter().enumerate() {
+                        let v: rusqlite::types::Value = r.get(i)?;
+                        let jv = match v {
+                            rusqlite::types::Value::Null => serde_json::Value::Null,
+                            rusqlite::types::Value::Integer(n) => serde_json::json!(n),
+                            rusqlite::types::Value::Real(f) => serde_json::json!(f),
+                            rusqlite::types::Value::Text(s) => serde_json::json!(s),
+                            rusqlite::types::Value::Blob(b) => {
+                                let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                                serde_json::json!(hex)
+                            }
+                        };
+                        obj.insert(name.clone(), jv);
+                    }
+                    Ok(serde_json::Value::Object(obj))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let v = row.map_err(|e| e.to_string())?;
+                lines.push_str(&serde_json::to_string(&v).map_err(|e| e.to_string())?);
+                lines.push('\n');
+                count += 1;
+            }
+            let file = format!("{table}.jsonl");
+            std::fs::write(dir.join(&file), lines.as_bytes()).map_err(|e| e.to_string())?;
+            let sha = format!("{:x}", Sha256::digest(lines.as_bytes()));
+            files.insert(file, serde_json::json!({ "rows": count, "sha256": sha }));
+        }
+        let manifest = serde_json::json!({
+            "engine": "scryer-core",
+            "version": env!("CARGO_PKG_VERSION"),
+            "format": "scryer-jsonl-v1",
+            "files": serde_json::Value::Object(files),
+        });
+        let manifest_str = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("manifest.json"), manifest_str.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let msha = format!("{:x}", Sha256::digest(manifest_str.as_bytes()));
+        std::fs::write(
+            dir.join("manifest.sha256"),
+            format!("{msha}  manifest.json\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(manifest)
+    }
+
     /// Liczba wierszy w tabeli (do `ask stats`).
     pub fn count_table(&self, table: &str) -> SqlResult<i64> {
         // biała lista — bez interpolacji z wejścia użytkownika
@@ -506,6 +685,7 @@ impl Ontology {
             "osoba",
             "przetarg",
             "interakcja",
+            "notatka",
             "audyt",
         ];
         if !allowed.contains(&table) {
@@ -637,6 +817,17 @@ CREATE TABLE IF NOT EXISTS audyt (
   akcja TEXT NOT NULL,
   szczegoly TEXT
 );
+
+-- Notatki analityka (kinetyka: decyzje/ustalenia przypięte do podmiotu).
+CREATE TABLE IF NOT EXISTS notatka (
+  id INTEGER PRIMARY KEY,
+  podmiot_id INTEGER NOT NULL REFERENCES podmiot(id),
+  ts INTEGER NOT NULL,
+  autor TEXT,
+  tresc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notatka_podmiot ON notatka(podmiot_id);
+CREATE INDEX IF NOT EXISTS idx_notatka_ts ON notatka(ts DESC);
 
 -- Wskaźniki infrastruktury (pasywny DNS): IP/MX/NS obserwowane dla domeny.
 -- Podstawa inference "wspólna infra" (dwa podmioty na tym samym MX/NS/IP).
@@ -980,6 +1171,38 @@ mod tests {
         o.upsert_domena("wodociagi.krakow.pl", true, pid).unwrap();
         let got = o.podmiot_by_email("biuro@wodociagi.krakow.pl").unwrap();
         assert_eq!(got, Some(pid));
+    }
+
+    #[test]
+    fn notatka_resolve_podmiotu_i_eksport_jsonl() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[{"org":"ZWiK Police","email":"a@zwik.police.pl","sector":"wodociagi","source":"t"}]}"#,
+        )
+        .unwrap();
+        let (pid, nazwa) = o.resolve_podmiot("zwik").unwrap().unwrap();
+        assert_eq!(nazwa, "ZWiK Police");
+        o.add_notatka(pid, "analityk", "Spotkanie: wola pilota w Q1")
+            .unwrap();
+        let n = o.notatki_for(pid).unwrap();
+        assert_eq!(n.len(), 1);
+        assert!(!n[0].2.is_empty());
+        assert!(o.resolve_podmiot("999999").unwrap().is_none());
+
+        let dir = std::env::temp_dir().join(format!("scryer-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = o.export_jsonl(&dir).unwrap();
+        assert_eq!(manifest["format"], "scryer-jsonl-v1");
+        assert_eq!(manifest["files"]["podmiot.jsonl"]["rows"], 1);
+        assert_eq!(manifest["files"]["notatka.jsonl"]["rows"], 1);
+        let sha = manifest["files"]["podmiot.jsonl"]["sha256"]
+            .as_str()
+            .unwrap();
+        assert_eq!(sha.len(), 64);
+        assert!(dir.join("podmiot.jsonl").exists());
+        assert!(dir.join("manifest.json").exists());
+        assert!(dir.join("manifest.sha256").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

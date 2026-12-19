@@ -2918,6 +2918,7 @@ fn draw_modal(c: &mut Canvas, m: &Modal) {
 // ------------------------------------------------------------- szczegóły ---
 
 fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
+    let notatki = o.notatki_for(p.id).unwrap_or_default();
     let tcol = tier_color(p.tier());
     let mut out =
         vec![
@@ -3064,6 +3065,24 @@ fn podmiot_detail(o: &Ontology, p: &PodmiotRow) -> Vec<Line> {
             if !any {
                 out.push(ln("  brak interakcji", DIM, false));
             }
+        }
+    }
+    out.push(ln("", TEXT, false));
+    out.push(ln(format!("▸ NOTATKI ({})", notatki.len()), ACCENT, true));
+    if notatki.is_empty() {
+        out.push(ln("  brak notatek", DIM, false));
+    } else {
+        for (ts, autor, tresc) in notatki {
+            out.push(ln(
+                format!(
+                    "  {}  {}  — {}",
+                    fmt_ts(ts),
+                    if autor.is_empty() { "—" } else { &autor },
+                    tresc
+                ),
+                TEXT,
+                false,
+            ));
         }
     }
     out

@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 89 testów jednostkowych, parser DNS testowany na
+1. **Code over claims** — 92 testy jednostkowe, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -55,6 +55,14 @@ scryer-core import seed/leads-demo.json
 scryer-core import bzp-ogloszenia.json
 scryer-core score-db
 
+# żywy konektor BZP (publiczne API e-Zamówienia, bez klucza):
+scryer-core sync-bzp --days 7 --limit 300 --min-score 8
+
+# akcje analityka (zapis z audytem) i eksport dowodowy JSONL + sha256:
+scryer-core note 1 "Spotkanie: omówić pilota KSC w Q1"
+scryer-core ask 'notatki[tresc~pilota]'
+scryer-core export audit-export/
+
 # scoring przetargów BZP → CSV + zapis do lokalnej ontologii (widok Przetargi w TUI):
 scryer-core tenders bzp-ogloszenia.json
 
@@ -92,7 +100,9 @@ tierów, sektory, podatność HOT bez DMARC, top leady i oś zdarzeń.
 - **Podmioty / Domeny / Przetargi / Interakcje** — listy z wyszukiwaniem (`/`),
 filtrami (`t`, `d`, `f`), sortowaniem (`s`) i panelem szczegółów (`Enter`).
 - **Graf** — mosty grafu i huby wspólnej infrastruktury (MX/NS/IP).
-- **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`).
+- **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`);
+  obiekty: podmioty, domeny, osoby, przetargi, interakcje, notatki; filtr `szukaj=`
+  działa pełnotekstowo, także bez polskich znaków.
 
 Klawisze: `1`–`7` lub `Tab` — widoki, `↑↓`/`j k` — wybór, `Enter` — szczegóły,
 `/` — szukaj, `t`/`d`/`f`/`s` — filtry/sort, `c` — czyść, `:` — dQuery,
@@ -141,13 +151,31 @@ src/
 ├── enrich.rs   — pasywne wzbogacanie (alias na store::audit_all)
 ├── export.rs   — DnsAudit, briefy markdown, snapshot JSON
 ├── store.rs    — audit_domain/audit_all, trwałość JSON
-├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP, recon)
+├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP, notatki, eksport JSONL + sha256, recon)
 ├── query.rs    — dQuery: język zapytań decyzyjnych + wyszukiwanie globalne
 ├── graphx.rs   — analityka grafu (mosty, komponenty, huby infrastruktury)
 ├── tui.rs      — terminalowy dashboard (Canvas → ANSI, crossterm)
 ├── server.rs   — API HTTP (axum) na lokalnej bazie
 └── report.rs   — raport konsolowy
 ```
+
+## Warstwa intelligence
+
+Benchmark: Palantir Ontology (obiekty + linki + akcje + audyt), OpenCTI/Maltego
+(provenance, praca analityka, dowody) i ASM (inwentarz ekspozycji, ryzyko).
+
+| Warstwa | Co jest w Scryerze |
+|---|---|
+| **Dane** | podmiot, domena, osoba, przetarg, interakcja, wskaźnik infrastruktury, notatka; źródła (`zrodla`, `audyt`) |
+| **Logika** | scoring z rozbiciem punktów, dQuery, NL `ask`, scoring BZP pod Talus, graf (mosty, huby, ścieżki) |
+| **Kinetyka** | notatki analityka (CLI/API, zawsze z audytem), suppression w `send`, akta interakcji |
+| **Dowody** | eksport JSONL wszystkich tabel + `manifest.json` i `manifest.sha256` do weryfikacji |
+| **Źródła** | BZP API (e-Zamówienia), pasywny DNS (SPF/DMARC/MX/NS/IP), RDAP, crt.sh, WWW, JSON import |
+
+BZP: `sync-bzp` pobiera ogłoszenia o zamówieniu z publicznego API
+`ezamowienia.gov.pl/mo-board/api/v1/notice` (paginacja `SearchAfter`,
+throttling pod limit 30 zapytań/min), liczy scoring i zapisuje przetargi oraz
+podmioty zamawiające (score ≥ `--min-score`) do lokalnej bazy.
 
 ## Analityka powiązań (link analysis)
 
@@ -176,7 +204,9 @@ GET /api/search?q=fraza&limit=20   # pełnotekstowo: podmioty/domeny/osoby/przet
 - [x] v0.2: wyjaśnialny scoring, CSV/JSON audit-ready, równoległy DNS-audit,
       higiena/ryzyko domeny, `/api/health` i `/api/version`
 - [x] Dashboard TUI na lokalnej bazie (zastąpił konsolę HTML) + indeksy SQLite
-- [ ] Konektory BZP/BIP (harmonogram: po domknięciu kampanii E1)
+- [x] Konektor BZP (publiczne API e-Zamówienia → przetargi + podmioty)
+- [x] Notatki analityka (CLI/API + audyt + dQuery/search) i eksport dowodowy JSONL + sha256
+- [ ] Konektor BIP (harvest stron BIP per organizacja)
 - [ ] Integracja z Talusem (zdarzenia jako sygnały do scoringu)
 
 ---
