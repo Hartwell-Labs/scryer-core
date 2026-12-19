@@ -224,6 +224,27 @@ pub fn internet_query(raw: &str) -> Option<&str> {
     None
 }
 
+/// Rozpoznaj polecenie `person <imię nazwisko>` (alias `osoba`).
+/// Zwraca imię i nazwisko bez cudzysłowów.
+pub fn person_query(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let lower = fold(t);
+    for p in ["person ", "persons ", "osoba ", "osoby "] {
+        if lower.starts_with(p) {
+            let rest = t[p.len()..].trim();
+            let rest = rest
+                .strip_prefix('"')
+                .and_then(|r| r.strip_suffix('"'))
+                .unwrap_or(rest)
+                .trim();
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
 /// Główny entry: NL → Plan. Deterministyczny, przetestowany.
 pub fn plan(raw: &str) -> Plan {
     let q = fold(raw.trim());
@@ -626,6 +647,91 @@ pub fn internet_search(o: &Ontology, phrase: &str) -> Result<Value, String> {
     }))
 }
 
+/// `person <imię nazwisko>`: publiczne ślady osoby z otwartych źródeł
+/// (wyszukiwarka WWW: DDG/Bing → snippety i linki) + lokalne wpisy w bazie.
+/// Zapisuje ślady do tabeli `slad` (dedupe po ref_id). Bez danych prywatnych.
+pub fn person_search(o: &Ontology, name: &str) -> Result<Value, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("podaj imię i nazwisko".into());
+    }
+    let raw = discovery::person_search(name);
+    let mut items: Vec<crate::ontology::NewSlad> = Vec::new();
+    if let Some(arr) = raw["results"].as_array() {
+        for r in arr {
+            let url = r["url"].as_str().unwrap_or("").to_string();
+            if url.is_empty() {
+                continue;
+            }
+            let domena = r["domain"].as_str().unwrap_or("").to_string();
+            let ref_id = format!("{}|{}", fold(name), url);
+            items.push(crate::ontology::NewSlad {
+                osoba: name.to_string(),
+                tytul: r["title"].as_str().unwrap_or("").to_string(),
+                url,
+                snippet: r["snippet"].as_str().unwrap_or("").to_string(),
+                domena,
+                zrodlo: "web".into(),
+                ref_id,
+            });
+        }
+    }
+    let (inserted, fetched) = o.add_slady(&items)?;
+    let stored = o.slady_for(name, 100).map_err(|e| e.to_string())?;
+
+    // lokalne wpisy: podmioty, domeny, osoby, notatki, sygnały itd.
+    let mut local = Vec::new();
+    let mut local_count = 0usize;
+    if let Ok(sections) = crate::query::search_all(o, name, 10) {
+        for (obj, rows) in sections {
+            if obj == "slady" || rows.is_empty() {
+                continue;
+            }
+            local_count += rows.len();
+            local.push(json!({ "object": obj, "rows": rows }));
+        }
+    }
+
+    let traces: Vec<Value> = stored
+        .iter()
+        .map(|(ts, osoba, tytul, url, snippet, domena, zrodlo)| {
+            json!({
+                "ts": ts,
+                "osoba": osoba,
+                "title": tytul,
+                "url": url,
+                "snippet": snippet,
+                "domain": domena,
+                "source": zrodlo
+            })
+        })
+        .collect();
+    let errors: Vec<String> = raw["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let said = format!(
+        "person: „{name}” · {} śladów w sieci, {} nowych w bazie · {} lokalnych wpisów",
+        fetched, inserted, local_count
+    );
+    Ok(json!({
+        "mode": "person",
+        "name": name,
+        "said": said,
+        "count": traces.len(),
+        "fetched": fetched,
+        "inserted": inserted,
+        "traces": traces,
+        "local": local,
+        "errors": errors,
+        "engines": raw["engines"]
+    }))
+}
+
 // ─────────────────────────────────────────────────── egzekucja ────────────
 
 /// Uruchom plan na ontologii → JSON dla API. Parametryzowane SQL wszędzie.
@@ -889,6 +995,19 @@ mod tests {
     fn kto_dostal_maila() {
         let p = plan("kto dostał maila");
         assert_eq!(p.target, Target::Interakcje);
+    }
+
+    #[test]
+    fn jawne_polecenie_person() {
+        assert_eq!(person_query("person Jan Kowalski"), Some("Jan Kowalski"));
+        assert_eq!(
+            person_query("person \"Jan Kowalski\""),
+            Some("Jan Kowalski")
+        );
+        assert_eq!(person_query("osoba Anna Nowak"), Some("Anna Nowak"));
+        assert_eq!(person_query("PERSON Jan Kowalski"), Some("Jan Kowalski"));
+        assert_eq!(person_query("person "), None);
+        assert_eq!(person_query("osoby[email~a]"), None);
     }
 
     #[test]

@@ -441,7 +441,30 @@ fn web_search(query: &str) -> Value {
             return search_scrapingbee(query, &key).unwrap_or(Value::Null);
         }
     }
-    search_ddg(query)
+    let ddg = search_ddg(query);
+    let ddg_ok = ddg["results"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if ddg_ok {
+        return ddg;
+    }
+    // DDG potrafi zwrócić stronę "anomaly" / limit → zapasowy Bing HTML
+    let bing = search_bing(query);
+    let bing_ok = bing["results"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if bing_ok {
+        let mut b = bing;
+        b["fallback"] = json!("ddg->bing");
+        return b;
+    }
+    if ddg.get("error").is_some() {
+        ddg
+    } else {
+        bing
+    }
 }
 
 fn search_ddg(query: &str) -> Value {
@@ -450,10 +473,19 @@ fn search_ddg(query: &str) -> Value {
         Ok(b) => b,
         Err(e) => return json!({ "engine": "ddg", "error": e }),
     };
+    let results = parse_ddg_html(&body);
+    if results.is_empty() && body.contains("anomaly") {
+        return json!({ "engine": "ddg", "error": "anti-bot challenge (anomaly)" });
+    }
+    json!({ "engine": "ddg", "results": results })
+}
+
+/// Czysty parser wyników DDG HTML (do testów bez sieci).
+fn parse_ddg_html(body: &str) -> Vec<Value> {
     let mut results = Vec::new();
-    // parsowanie bez DOM: linki result__a
+    // parsowanie bez DOM: linki result__a + snippet
     for (mi, _) in body.match_indices("result__a") {
-        let seg = &body[mi..(mi + 2500).min(body.len())];
+        let seg = safe_seg(body, mi, 4000);
         let href_i = match seg.find("href=\"") {
             Some(i) => i + 6,
             None => continue,
@@ -474,14 +506,151 @@ fn search_ddg(query: &str) -> Value {
         } else {
             href.to_string()
         };
+        let snippet = seg
+            .find("result__snippet")
+            .and_then(|si| {
+                let s = &seg[si..];
+                let gt = s.find('>')?;
+                let r = &s[gt + 1..];
+                let end = r.find('<').unwrap_or(r.len());
+                Some(r[..end].to_string())
+            })
+            .unwrap_or_default();
         if !real.is_empty() {
-            results.push(json!({ "title": html_unescape(title.trim()), "url": real }));
+            results.push(json!({
+                "title": html_text(title),
+                "url": real,
+                "snippet": html_text(&snippet)
+            }));
         }
         if results.len() >= 10 {
             break;
         }
     }
-    json!({ "engine": "ddg", "results": results })
+    results
+}
+
+fn search_bing(query: &str) -> Value {
+    let url = format!(
+        "https://www.bing.com/search?q={}&setlang=pl&cc=PL",
+        urlencoded(query)
+    );
+    match http_get(&url) {
+        Ok(b) => json!({ "engine": "bing", "results": parse_bing_html(&b) }),
+        Err(e) => json!({ "engine": "bing", "error": e }),
+    }
+}
+
+/// Parser wyników Bing HTML: bloki `b_algo`, redirect `bing.com/ck/a?...&u=a1<base64>`.
+fn parse_bing_html(body: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (mi, _) in body.match_indices("class=\"b_algo\"") {
+        let seg = safe_seg(body, mi, 9000);
+        let Some(h2) = seg.find("<h2") else { continue };
+        let h2s = &seg[h2..];
+        let Some(a) = h2s.find("<a ") else { continue };
+        let astart = &h2s[a..];
+        let Some(hrefpos) = astart.find("href=\"") else {
+            continue;
+        };
+        let rest = &astart[hrefpos + 6..];
+        let href = &rest[..rest.find('"').unwrap_or(rest.len())];
+        let real = bing_real_url(&html_unescape(href));
+        let title = astart
+            .find('>')
+            .map(|t| {
+                let tr = &astart[t + 1..];
+                let e = tr.find("</a>").unwrap_or(tr.len().min(300));
+                html_text(&tr[..e])
+            })
+            .unwrap_or_default();
+        if real.is_empty() || title.is_empty() {
+            continue;
+        }
+        let snippet = seg
+            .find("b_caption")
+            .and_then(|c| {
+                let cs = &seg[c..];
+                let p = cs.find("<p")?;
+                let ps = &cs[p..];
+                let gt = ps.find('>')?;
+                let pr = &ps[gt + 1..];
+                let e = pr.find("</p>").unwrap_or(pr.len().min(600));
+                Some(html_text(&pr[..e]))
+            })
+            .unwrap_or_default();
+        out.push(json!({ "title": title, "url": real, "snippet": snippet }));
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+fn bing_real_url(href: &str) -> String {
+    if let Some(i) = href.find("u=a1") {
+        let rest = &href[i + 4..];
+        let tok = rest.split('&').next().unwrap_or("");
+        if let Some(dec) = b64url_decode(tok) {
+            if dec.starts_with("http") {
+                return dec;
+            }
+        }
+    }
+    href.to_string()
+}
+
+fn b64url_decode(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Bezpieczny fragment od `start` o długości do `max_len` (granica znaku UTF-8).
+fn safe_seg(s: &str, start: usize, max_len: usize) -> &str {
+    if start >= s.len() {
+        return "";
+    }
+    let mut end = (start + max_len).min(s.len());
+    while end < s.len() && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[start..end]
+}
+
+fn html_text(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    html_unescape(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn search_scrapingbee(query: &str, key: &str) -> Result<Value, String> {
@@ -630,6 +799,57 @@ pub fn internet_search(phrase: &str) -> (Value, Vec<SearchHit>) {
         }
     }
     (res, hits)
+}
+
+/// Publiczne ślady osoby o podanym imieniu i nazwisku: dwa zapytania
+/// (fraza w cudzysłowie + fraza bez cudzysłowu), dedupe po URL, z snippetami.
+/// Źródła: otwarte wyniki wyszukiwarki (DDG, zapasowo Bing); bez danych prywatnych.
+pub fn person_search(name: &str) -> Value {
+    let name = name.trim();
+    let exact = format!("\"{name}\"");
+    let mut results: Vec<Value> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut engines: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let queries = if exact == name {
+        vec![name.to_string()]
+    } else {
+        vec![exact, name.to_string()]
+    };
+    for q in &queries {
+        let res = web_search(q);
+        engines.push(res["engine"].as_str().unwrap_or("?").to_string());
+        if let Some(err) = res["error"].as_str() {
+            errors.push(format!("{q}: {err}"));
+        }
+        if let Some(arr) = res["results"].as_array() {
+            for r in arr {
+                if results.len() >= 25 {
+                    break;
+                }
+                let url = r["url"].as_str().unwrap_or("");
+                if url.is_empty() || !seen.insert(url.to_string()) {
+                    continue;
+                }
+                let domain = host_of(url).unwrap_or_default();
+                results.push(json!({
+                    "query": q,
+                    "title": r["title"].as_str().unwrap_or(""),
+                    "url": url,
+                    "snippet": r["snippet"].as_str().unwrap_or(""),
+                    "domain": domain
+                }));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    json!({
+        "name": name,
+        "queries": queries,
+        "engines": engines,
+        "results": results,
+        "errors": errors
+    })
 }
 
 /// Pierwszy rekord TXT danego klienta (dla DMARC).
@@ -815,5 +1035,29 @@ mod tests {
     #[test]
     fn html_unescape_podstawowe() {
         assert_eq!(html_unescape("a &amp; b"), "a & b");
+    }
+
+    #[test]
+    fn bing_parser_redirect_i_snippet() {
+        let body = r#"<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1aHR0cHM6Ly93d3cuZmFjZWJvb2suY29tL3B1YmxpYy9KYW4tS293YWxza2kv&amp;ntb=1"><strong>Jan</strong> Kowalski</a></h2><div class="b_caption"><p>Publiczny profil &amp; kontakt.</p></div></li>"#;
+        let r = parse_bing_html(body);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["url"], "https://www.facebook.com/public/Jan-Kowalski/");
+        assert_eq!(r[0]["title"], "Jan Kowalski");
+        assert_eq!(r[0]["snippet"], "Publiczny profil & kontakt.");
+        assert_eq!(
+            b64url_decode("aHR0cHM6Ly9leGFtcGxlLnBs").as_deref(),
+            Some("https://example.pl")
+        );
+    }
+
+    #[test]
+    fn ddg_parser_snippet_i_redirect() {
+        let body = r#"<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.pl%2Fjan&amp;rut=x">Jan Kowalski — profil</a><a class="result__snippet">Publiczny&nbsp;ślad</a>"#;
+        let r = parse_ddg_html(body);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["url"], "https://example.pl/jan");
+        assert_eq!(r[0]["title"], "Jan Kowalski — profil");
+        assert_eq!(r[0]["snippet"], "Publiczny ślad");
     }
 }

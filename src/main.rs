@@ -30,6 +30,7 @@ fn main() {
         }
         Some("search") if args.len() >= 3 => cmd_search(&args[2..].join(" ")),
         Some("web" | "internet") if args.len() >= 3 => cmd_web(&args[2..].join(" ")),
+        Some("person" | "osoba") if args.len() >= 3 => cmd_person(&args[2..].join(" ")),
         Some("note") if args.len() >= 4 => cmd_note(&args[2], &args[3..].join(" ")),
         Some("export") if args.len() >= 3 => cmd_export(&args[2]),
         Some("sync-bzp") => cmd_sync_bzp(&args[2..]),
@@ -60,7 +61,8 @@ fn main() {
             eprintln!("  scryer-core talus <plik.jsonl|-> [--include-events]   (alerty Talus EDR → sygnały + link do podmiotu; scoring)");
             eprintln!("  scryer-core ask <zapytanie>                 (NL-ai: 'wodociagi bez kontaktu' | dQuery: 'podmioty[tier=HOT] domeny[dmarc=brak]' | stats)");
             eprintln!("  scryer-core search [--web] <fraza>           (globalne w DB albo --web: szukaj w internecie → DNS/WWW → ontologia)");
-            eprintln!("  scryer-core web <fraza>                      (wyszukiwanie internetowe: DDG + DNS + WWW → ontologia; alias: internet)");
+            eprintln!("  scryer-core web <fraza>                      (wyszukiwanie internetowe: DDG/Bing + DNS + WWW → ontologia; alias: internet)");
+            eprintln!("  scryer-core person <imię nazwisko>           (publiczne ślady osoby: wyszukiwarka + lokalna baza → tabela slad; alias: osoba)");
             eprintln!("  scryer-core viz                              (graf ontologii -> HTML; SCRYER_VIZ=out.html)");
             eprintln!("  scryer-core tui [--dump] [--view <nazwa>] [--size WxH]  (terminalowy dashboard na lokalnej DB)");
             eprintln!("  scryer-core serve                            (API HTTP; dashboard: scryer-core tui; SCRYER_DB, SCRYER_HOST=127.0.0.1, SCRYER_PORT=8787)");
@@ -282,6 +284,11 @@ fn cmd_import(paths: &[String]) {
 
 fn cmd_ask(q: &str) {
     let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    // "person <imię nazwisko>" → publiczne ślady osoby
+    if let Some(name) = intel::person_query(q) {
+        run_person_search(&o, name);
+        return;
+    }
     // "internet <fraza>", "web <fraza>", "google <fraza>" → wyszukiwanie w sieci
     if let Some(phrase) = intel::internet_query(q) {
         run_web_search(&o, phrase);
@@ -358,6 +365,7 @@ fn cmd_ask(q: &str) {
                 "interakcja",
                 "notatka",
                 "sygnal",
+                "slad",
             ] {
                 let n: i64 = o.count_table(t).unwrap_or_else(|e| panic!("{e}"));
                 println!("  {t}: {n}");
@@ -754,6 +762,63 @@ fn run_web_search(o: &ontology::Ontology, phrase: &str) {
             }
         }
         Err(e) => eprintln!("błąd wyszukiwania internetowego: {e}"),
+    }
+}
+
+fn cmd_person(name: &str) {
+    let o = ontology::Ontology::open(&db_path()).expect("otwarcie ontologii");
+    run_person_search(&o, name);
+}
+
+/// Publiczne ślady osoby (otwarte źródła + lokalna baza) → wydruk i zapis w `slad`.
+fn run_person_search(o: &ontology::Ontology, name: &str) {
+    match intel::person_search(o, name) {
+        Ok(out) => {
+            if let Some(s) = out["said"].as_str() {
+                println!("{s}");
+            }
+            if let Some(errs) = out["errors"].as_array() {
+                for e in errs {
+                    if let Some(e) = e.as_str() {
+                        eprintln!("  uwaga: {e}");
+                    }
+                }
+            }
+            let traces = out["traces"].as_array().cloned().unwrap_or_default();
+            if traces.is_empty() {
+                println!("  brak publicznych śladów w sieci dla tej osoby");
+            } else {
+                for it in &traces {
+                    let dom = it["domain"].as_str().unwrap_or("-");
+                    let title = it["title"].as_str().unwrap_or("");
+                    let url = it["url"].as_str().unwrap_or("");
+                    println!("  [{dom}] {title}");
+                    println!("      {url}");
+                    let snip = it["snippet"].as_str().unwrap_or("");
+                    if !snip.is_empty() {
+                        println!("      {snip}");
+                    }
+                }
+            }
+            if let Some(local) = out["local"].as_array() {
+                for sec in local {
+                    let obj = sec["object"].as_str().unwrap_or("");
+                    if let Some(rows) = sec["rows"].as_array() {
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        println!("lokalnie — {obj} ({}):", rows.len());
+                        for r in rows.iter().take(10) {
+                            println!("  {}", r.as_str().unwrap_or(""));
+                        }
+                    }
+                }
+            }
+            println!(
+                "źródła: publiczne wyniki wyszukiwarki i otwarte strony (zapisane w tabeli slad)."
+            );
+        }
+        Err(e) => eprintln!("błąd person: {e}"),
     }
 }
 

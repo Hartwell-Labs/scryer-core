@@ -770,6 +770,67 @@ impl Ontology {
         Ok((events.len(), inserted, linked))
     }
 
+    /// Zapis publicznych śladów osoby (idempotentnie po ref_id).
+    /// Zwraca (nowe, przekazane).
+    pub fn add_slady(&self, items: &[NewSlad]) -> Result<(usize, usize), String> {
+        let ts = now_secs();
+        let mut inserted = 0usize;
+        for it in items {
+            let zrodlo = if it.zrodlo.is_empty() {
+                "web"
+            } else {
+                it.zrodlo.as_str()
+            };
+            let changed = self
+                .conn
+                .execute(
+                    "INSERT INTO slad (ts, osoba, zrodlo, tytul, url, snippet, domena, ref_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(ref_id) DO NOTHING",
+                    params![
+                        ts,
+                        it.osoba.trim(),
+                        zrodlo,
+                        it.tytul.trim(),
+                        it.url.trim(),
+                        it.snippet.trim(),
+                        it.domena.trim(),
+                        it.ref_id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            inserted += changed;
+        }
+        self.log_audyt(
+            "osint",
+            "person_search",
+            &format!("wpisy={}, nowe={}", items.len(), inserted),
+        );
+        Ok((inserted, items.len()))
+    }
+
+    /// Publiczne ślady osoby (dopasowanie po imieniu i nazwisku, bez diakrytyków).
+    pub fn slady_for(&self, osoba: &str, limit: usize) -> SqlResult<Vec<SladRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.ts, s.osoba, COALESCE(s.tytul,''), s.url, COALESCE(s.snippet,''),
+                    COALESCE(s.domena,''), COALESCE(s.zrodlo,'')
+             FROM slad s WHERE fold_search(s.osoba, ?1)
+             ORDER BY s.ts DESC, s.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![osoba.trim(), limit as i64], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect()
+    }
+
     /// Wszystkie sygnały (do API/CLI): (ts, zrodlo, typ, kind, host, comm, score, powody, nazwa).
     pub fn sygnaly_list(&self, limit: usize) -> SqlResult<Vec<SygnalListRow>> {
         let mut stmt = self.conn.prepare(
@@ -848,6 +909,7 @@ impl Ontology {
             "wskaznik",
             "notatka",
             "sygnal",
+            "slad",
             "audyt",
         ];
         let mut files = serde_json::Map::new();
@@ -917,6 +979,7 @@ impl Ontology {
             "interakcja",
             "notatka",
             "sygnal",
+            "slad",
             "audyt",
         ];
         if !allowed.contains(&table) {
@@ -1007,6 +1070,20 @@ pub struct NewSygnal {
     pub podmiot_id: Option<i64>,
     pub org: String,
     pub domain: String,
+}
+
+/// (ts, osoba, tytul, url, snippet, domena, zrodlo) — publiczny ślad osoby.
+pub type SladRow = (i64, String, String, String, String, String, String);
+
+#[derive(Debug, Clone)]
+pub struct NewSlad {
+    pub osoba: String,
+    pub tytul: String,
+    pub url: String,
+    pub snippet: String,
+    pub domena: String,
+    pub zrodlo: String,
+    pub ref_id: String,
 }
 
 const SCHEMA: &str = r#"
@@ -1115,6 +1192,21 @@ CREATE TABLE IF NOT EXISTS sygnal (
 );
 CREATE INDEX IF NOT EXISTS idx_sygnal_podmiot ON sygnal(podmiot_id);
 CREATE INDEX IF NOT EXISTS idx_sygnal_ts ON sygnal(ts DESC);
+
+-- Publiczne ślady osoby (OSINT z otwartych źródeł); dedupe po ref_id.
+CREATE TABLE IF NOT EXISTS slad (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  osoba TEXT NOT NULL,
+  zrodlo TEXT NOT NULL DEFAULT 'web',
+  tytul TEXT DEFAULT '',
+  url TEXT NOT NULL,
+  snippet TEXT DEFAULT '',
+  domena TEXT DEFAULT '',
+  ref_id TEXT UNIQUE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_slad_osoba ON slad(osoba);
+CREATE INDEX IF NOT EXISTS idx_slad_ts ON slad(ts DESC);
 
 -- Wskaźniki infrastruktury (pasywny DNS): IP/MX/NS obserwowane dla domeny.
 -- Podstawa inference "wspólna infra" (dwa podmioty na tym samym MX/NS/IP).
@@ -1503,6 +1595,29 @@ mod tests {
         assert!(dir.join("manifest.json").exists());
         assert!(dir.join("manifest.sha256").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slady_osoby_dedupe_i_fold() {
+        let o = Ontology::open_memory().unwrap();
+        let item = NewSlad {
+            osoba: "Jan Kowalski".into(),
+            tytul: "Profil".into(),
+            url: "https://example.pl/jan".into(),
+            snippet: "publiczny ślad".into(),
+            domena: "example.pl".into(),
+            zrodlo: "web".into(),
+            ref_id: "jan kowalski|https://example.pl/jan".into(),
+        };
+        assert_eq!(o.add_slady(std::slice::from_ref(&item)).unwrap(), (1, 1));
+        assert_eq!(o.add_slady(&[item]).unwrap(), (0, 1), "dedupe po ref_id");
+        assert_eq!(o.slady_for("Jan Kowalski", 10).unwrap().len(), 1);
+        assert_eq!(
+            o.slady_for("jan kowalski", 10).unwrap().len(),
+            1,
+            "fold bez diakrytyków/wielkości"
+        );
+        assert_eq!(o.count_table("slad").unwrap(), 1);
     }
 
     #[test]

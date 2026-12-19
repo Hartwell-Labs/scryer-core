@@ -69,6 +69,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
             }
             None => (raw, ""),
         };
+        let obj = normalize_object(obj);
         let mut filters = Vec::new();
         if !filters_str.is_empty() {
             for f in filters_str.split(',') {
@@ -91,7 +92,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
                         return Err(format!("brak operatora w filtrze: {}", f.trim()));
                     }
                     filters.push(Filter {
-                        key: "typ".into(),
+                        key: normalize_key(&obj, "typ"),
                         op: '=',
                         inclusive: false,
                         val,
@@ -99,7 +100,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
                     continue;
                 };
                 filters.push(Filter {
-                    key: key.trim().to_lowercase(),
+                    key: normalize_key(&obj, key),
                     op,
                     inclusive,
                     val: unquote(val),
@@ -108,7 +109,7 @@ pub fn parse(q: &str) -> Result<Query, String> {
         }
         terms.push(Term {
             negated,
-            object: obj.to_lowercase(),
+            object: obj,
             filters,
         });
     }
@@ -163,6 +164,78 @@ fn unquote(s: &str) -> String {
     } else {
         t.to_string()
     }
+}
+
+/// English-first nazwy obiektów; polskie aliasy zostają dla zgodności.
+fn normalize_object(obj: &str) -> String {
+    match obj.trim().to_lowercase().as_str() {
+        "entity" | "entities" | "org" | "orgs" | "organization" | "organizations" | "podmiot"
+        | "podmioty" => "podmioty",
+        "domain" | "domains" | "domena" | "domeny" => "domeny",
+        "person" | "persons" | "people" | "osoba" | "osoby" => "osoby",
+        "tender" | "tenders" | "przetarg" | "przetargi" => "przetargi",
+        "interaction" | "interactions" | "interakcja" | "interakcje" => "interakcje",
+        "note" | "notes" | "notatka" | "notatki" => "notatki",
+        "signal" | "signals" | "sygnal" | "sygnaly" => "sygnaly",
+        "trace" | "traces" | "slad" | "slady" => "slady",
+        other => other,
+    }
+    .to_string()
+}
+
+/// English-first nazwy filtrów per obiekt → wewnętrzne klucze (polskie aliasy też).
+fn normalize_key(object: &str, key: &str) -> String {
+    let k = key.trim().to_lowercase();
+    let mapped = match (object, k.as_str()) {
+        (_, "search" | "q" | "szukaj") => "szukaj",
+        (_, "since" | "od") => "since",
+        ("podmioty", "sector" | "sektor") => "sektor",
+        ("podmioty", "province" | "region" | "voivodeship" | "wojewodztwo") => "wojewodztwo",
+        ("podmioty", "city" | "miasto") => "miasto",
+        ("podmioty", "name" | "nazwa") => "nazwa",
+        ("podmioty", "description" | "opis") => "opis",
+        ("podmioty", "population" | "pop") => "pop",
+        ("podmioty", "ksc" | "ksc_status") => "ksc",
+        ("podmioty", "tier") => "tier",
+        ("domeny", "name" | "nazwa" | "domain" | "domena") => "nazwa",
+        ("domeny", "entity" | "org" | "organization" | "podmiot" | "owner") => "podmiot",
+        ("domeny", "dmarc") => "dmarc",
+        ("domeny", "spf") => "spf",
+        ("domeny", "mx" | "has_mx") => "mx",
+        ("osoby", "email" | "e-mail") => "email",
+        ("osoby", "role" | "rola" | "position") => "rola",
+        ("osoby", "phone" | "telefon") => "telefon",
+        ("osoby", "entity" | "org" | "company" | "organization" | "podmiot" | "nazwa") => "podmiot",
+        ("przetargi", "status") => "status",
+        ("przetargi", "cpv") => "cpv",
+        ("przetargi", "buyer" | "org" | "organization" | "zamawiajacy") => "org",
+        ("przetargi", "title" | "tytul") => "tytul",
+        ("przetargi", "match" | "score") => "match",
+        ("interakcje", "type" | "typ" | "kind") => "typ",
+        ("interakcje", "result" | "wynik") => "wynik",
+        ("interakcje", "direction" | "kierunek") => "kierunek",
+        ("interakcje", "email") => "email",
+        ("interakcje", "subject" | "temat" | "title") => "temat",
+        ("notatki", "content" | "text" | "body" | "tresc" | "tekst") => "tresc",
+        ("notatki", "author" | "autor") => "autor",
+        ("notatki", "entity" | "podmiot" | "nazwa") => "podmiot",
+        ("sygnaly", "type" | "typ") => "typ",
+        ("sygnaly", "kind") => "kind",
+        ("sygnaly", "host") => "host",
+        ("sygnaly", "comm") => "comm",
+        ("sygnaly", "file") => "file",
+        ("sygnaly", "reasons" | "powody") => "powody",
+        ("sygnaly", "score" | "match") => "score",
+        ("sygnaly", "entity" | "podmiot" | "nazwa") => "podmiot",
+        ("slady", "person" | "osoba" | "name" | "nazwa") => "osoba",
+        ("slady", "domain" | "domena") => "domena",
+        ("slady", "title" | "tytul") => "tytul",
+        ("slady", "url") => "url",
+        ("slady", "snippet" | "fragment") => "snippet",
+        ("slady", "source" | "zrodlo") => "zrodlo",
+        (_, other) => other,
+    };
+    mapped.to_string()
 }
 
 /// Mapowanie filtrów na warunki SQL per obiekt (biała lista kolumn!).
@@ -225,6 +298,11 @@ fn where_for(
                      OR fold_search(COALESCE(s.kind,''),{p}) OR fold_search(COALESCE(s.powody,''),{p}) \
                      OR fold_search(COALESCE(s.file,''),{p}) OR fold_search(COALESCE(p.nazwa,''),{p}))"
                 ),
+                "slady" => format!(
+                    "(fold_search(s.osoba,{p}) OR fold_search(COALESCE(s.tytul,''),{p}) \
+                     OR fold_search(s.url,{p}) OR fold_search(COALESCE(s.snippet,''),{p}) \
+                     OR fold_search(COALESCE(s.domena,''),{p}))"
+                ),
                 other => return Err(format!("nieznany obiekt: {other}")),
             };
             conds.push(cond);
@@ -250,6 +328,14 @@ fn where_for(
                 continue;
             }
             ("sygnaly", "since", '=') => {
+                let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let days: i64 = digits
+                    .parse()
+                    .map_err(|_| format!("zły format since: {} (np. since=30d)", f.val))?;
+                conds.push(format!("s.ts >= unixepoch() - {}", days * 86400));
+                continue;
+            }
+            ("slady", "since", '=') => {
                 let digits: String = f.val.chars().take_while(|c| c.is_ascii_digit()).collect();
                 let days: i64 = digits
                     .parse()
@@ -315,6 +401,12 @@ fn where_for(
             ("sygnaly", "powody", '=' | '~') => ("s.powody", op_sql(f), true),
             ("sygnaly", "score" | "match", '=' | '>' | '<') => ("s.score", num_sql(f), false),
             ("sygnaly", "podmiot" | "nazwa", '=' | '~') => ("p.nazwa", op_sql(f), true),
+            ("slady", "osoba", '=' | '~') => ("s.osoba", op_sql(f), true),
+            ("slady", "domena", '=' | '~') => ("s.domena", op_sql(f), true),
+            ("slady", "tytul", '=' | '~') => ("s.tytul", op_sql(f), true),
+            ("slady", "url", '=' | '~') => ("s.url", op_sql(f), true),
+            ("slady", "snippet", '=' | '~') => ("s.snippet", op_sql(f), true),
+            ("slady", "zrodlo", '=' | '~') => ("s.zrodlo", op_sql(f), true),
             _ => return Err(format!("nieznany filtr {}{} dla {}", f.key, f.op, object)),
         };
         if text {
@@ -487,6 +579,18 @@ fn link_exists(main: &str, term: &str) -> Result<&'static str, String> {
         ("interakcje", "przetargi") => {
             "EXISTS (SELECT 1 FROM przetarg t JOIN podmiot p ON p.nazwa = t.org WHERE p.id = i.podmiot_id AND ({W}))"
         }
+        ("podmioty", "slady") => {
+            "EXISTS (SELECT 1 FROM slad s JOIN domena d ON d.nazwa = s.domena WHERE d.podmiot_id = p.id AND ({W}))"
+        }
+        ("domeny", "slady") => {
+            "EXISTS (SELECT 1 FROM slad s WHERE s.domena = d.nazwa AND ({W}))"
+        }
+        ("slady", "domeny") => {
+            "EXISTS (SELECT 1 FROM domena d JOIN podmiot p ON p.id = d.podmiot_id WHERE d.nazwa = s.domena AND ({W}))"
+        }
+        ("slady", "podmioty") => {
+            "EXISTS (SELECT 1 FROM podmiot p JOIN domena d ON d.podmiot_id = p.id WHERE d.nazwa = s.domena AND ({W}))"
+        }
         _ => return Err(format!("nieznany obiekt: {term}")),
     };
     Ok(s)
@@ -535,6 +639,11 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
              COALESCE(s.comm,''), COALESCE(s.score,0), COALESCE(s.powody,'') \
              FROM sygnal s LEFT JOIN podmiot p ON p.id = s.podmiot_id WHERE {w}"
         ),
+        "slady" => format!(
+            "SELECT s.ts, s.osoba, COALESCE(s.tytul,''), COALESCE(s.domena,''), \
+             COALESCE(s.snippet,''), s.url \
+             FROM slad s WHERE {w}"
+        ),
         other => return Err(format!("nieznany obiekt: {other}")),
     };
 
@@ -566,6 +675,7 @@ pub fn run(o: &Ontology, q: &Query) -> Result<Vec<String>, String> {
         "interakcje" => " ORDER BY i.ts DESC",
         "notatki" => " ORDER BY n.ts DESC",
         "sygnaly" => " ORDER BY s.ts DESC",
+        "slady" => " ORDER BY s.ts DESC, s.id DESC",
         _ => "",
     };
     sql.push_str(order);
@@ -614,6 +724,7 @@ pub fn search_all(
         "interakcje",
         "notatki",
         "sygnaly",
+        "slady",
     ];
     let mut out = Vec::with_capacity(objects.len());
     for obj in objects {
@@ -782,6 +893,65 @@ mod tests {
         let rows = run(&o, &q).unwrap();
         assert_eq!(rows.len(), 1, "tylko B bez kontaktu");
         assert!(rows[0].contains("B"));
+    }
+
+    #[test]
+    fn english_first_i_slady_osoby() {
+        let o = Ontology::open_memory().unwrap();
+        o.import_leads_json(
+            r#"{"leads":[
+              {"org":"A","email":"a@a.pl","sector":"wodociagi","city":"Krakow","source":"t"},
+              {"org":"B","email":"b@b.pl","sector":"szpital","city":"Police","source":"t"}
+            ]}"#,
+        )
+        .unwrap();
+        o.conn()
+            .execute("UPDATE podmiot SET tier_score = 20 WHERE nazwa = 'A'", [])
+            .unwrap();
+        // angielskie nazwy obiektów i filtrów
+        let q = parse("entities[tier=HOT] domains[dmarc=none] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let q = parse("persons[search=a@a.pl] limit 10").unwrap();
+        assert_eq!(run(&o, &q).unwrap().len(), 1);
+        let q = parse("tenders[cpv=72*] limit 10").unwrap();
+        assert!(run(&o, &q).unwrap().is_empty());
+        let q = parse("signals[score>60] limit 10").unwrap();
+        assert!(run(&o, &q).unwrap().is_empty());
+
+        // publiczne ślady osoby
+        let items = vec![
+            crate::ontology::NewSlad {
+                osoba: "Jan Kowalski".into(),
+                tytul: "Profil publiczny".into(),
+                url: "https://example.pl/jan".into(),
+                snippet: "Jan Kowalski — publiczny ślad".into(),
+                domena: "example.pl".into(),
+                zrodlo: "web".into(),
+                ref_id: "jan kowalski|https://example.pl/jan".into(),
+            },
+            crate::ontology::NewSlad {
+                osoba: "Jan Kowalski".into(),
+                tytul: "Drugi wpis".into(),
+                url: "https://other.pl/jk".into(),
+                snippet: "inny".into(),
+                domena: "other.pl".into(),
+                zrodlo: "web".into(),
+                ref_id: "jan kowalski|https://other.pl/jk".into(),
+            },
+        ];
+        assert_eq!(o.add_slady(&items).unwrap(), (2, 2));
+        let q = parse("traces[person=\"Jan Kowalski\"] limit 10").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.contains("Jan Kowalski")));
+        let q = parse("traces[domain=example.pl,search=publiczny] limit 10").unwrap();
+        let rows = run(&o, &q).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("https://example.pl/jan"));
+        let sections = search_all(&o, "publiczny", 10).unwrap();
+        let map: std::collections::HashMap<_, _> = sections.into_iter().collect();
+        assert_eq!(map["slady"].len(), 1);
+        assert!(map["slady"][0].contains("https://example.pl/jan"));
     }
 
     #[test]

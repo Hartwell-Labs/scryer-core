@@ -1452,6 +1452,43 @@ impl App {
         }
         self.query_hist_pos = None;
         self.query_scroll = 0;
+        // "person <imię nazwisko>" → publiczne ślady osoby (web + lokalna baza)
+        if let Some(name) = crate::intel::person_query(&q) {
+            self.query_result.clear();
+            self.query_error = None;
+            match crate::intel::person_search(o, name) {
+                Ok(out) => {
+                    self.query_result = out["traces"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|it| {
+                                    format!(
+                                        "{} | {} | {} | {}",
+                                        it["title"].as_str().unwrap_or("-"),
+                                        it["domain"].as_str().unwrap_or("-"),
+                                        it["url"].as_str().unwrap_or(""),
+                                        it["snippet"].as_str().unwrap_or("")
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let n = self.query_result.len();
+                    if n == 0 {
+                        self.query_error =
+                            Some(format!("brak publicznych śladów w sieci dla: {name}"));
+                    }
+                    self.status = format!("person: „{name}” → {n} śladów (zapisane w tabeli slad)");
+                    self.status_kind = if n > 0 { 1 } else { 0 };
+                }
+                Err(e) => {
+                    self.query_result.clear();
+                    self.query_error = Some(format!("błąd person: {e}"));
+                }
+            }
+            return;
+        }
         // "internet <fraza>" / "web <fraza>" → wyszukiwanie w sieci (DDG + DNS/WWW → ontologia)
         if let Some(phrase) = crate::intel::internet_query(&q) {
             self.query_result.clear();
@@ -2625,7 +2662,7 @@ impl App {
 
     fn draw_query(&self, c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         // podpowiedzi / gramatyka
-        let hint_h = 8i32.min(h / 3);
+        let hint_h = 9i32.min(h / 3);
         if hint_h >= 4 {
             c.panel(
                 x,
@@ -2641,7 +2678,8 @@ impl App {
                 "przetargi[cpv=72*,status=nowy] limit 20",
                 "podmioty[sektor=wodociagi] !interakcje[email_sent,since=30d]",
                 "interakcje[typ=email_sent,since=7d] limit 50",
-                "internet wodociagi szczecin — szukaj w sieci (DDG + DNS/WWW → DB)",
+                "internet wodociagi szczecin — szukaj w sieci (DDG/Bing + DNS/WWW → DB)",
+                "person Jan Kowalski — publiczne ślady osoby (web + baza)",
             ];
             for (i, htxt) in hints.iter().take((hint_h - 2).max(0) as usize).enumerate() {
                 c.put(
@@ -3392,7 +3430,12 @@ fn help_modal() -> Modal {
             false,
         ),
         ln(
-            "  i                          internet: wpisz frazę i Enter (DDG + DNS/WWW → baza)",
+            "  i                          internet: wpisz frazę i Enter (DDG/Bing + DNS/WWW → baza)",
+            TEXT,
+            false,
+        ),
+        ln(
+            "  person <imię nazwisko>     publiczne ślady osoby (web + lokalna baza → slad)",
             TEXT,
             false,
         ),

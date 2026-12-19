@@ -10,7 +10,7 @@ briefami mailowymi.
 
 ## Zasady
 
-1. **Code over claims** — 98 testów jednostkowych, parser DNS testowany na
+1. **Code over claims** — 103 testy jednostkowe, parser DNS testowany na
    zamrożonych bajtach (frozen fixtures) z prawdziwych odpowiedzi.
 2. **Pasywnie domyślnie** — tylko publiczny DNS (równoważne zwykłemu
    resolverowi) i dane publiczne. Aktywny skan osób trzecich = nigdy bez
@@ -87,13 +87,26 @@ scryer-core web "wodociagi szczecin"
 scryer-core ask "internet zwik szczecin"
 scryer-core search --web "szpital krakow"
 
+# publiczne ślady osoby (imię i nazwisko): wyszukiwarka (DDG, zapasowo Bing)
+# + snippety/linki + lokalne wpisy → tabela slad (dedupe, źródła publiczne):
+scryer-core person "Jan Kowalski"
+scryer-core ask 'person "Jan Kowalski"'
+scryer-core ask 'traces[person="Jan Kowalski"] limit 20'
+
 # wyszukiwanie globalne w lokalnej bazie (podmioty, domeny, osoby, przetargi,
 # interakcje, notatki, sygnały; bez polskich znaków — "paczkow" = "Paczków"):
 scryer-core search paczkow
 
-# dQuery: każdy obiekt + pełnotekstowy filtr szukaj= (cudzysłów = fraza ze spacją):
+# dQuery (english-first; polskie nazwy działają jako aliasy):
+# obiekty: entities, domains, persons, tenders, interactions, notes, signals, traces
+# filtry EN: search, sector, city, province, name, population, role, phone, buyer,
+#            title, status, content, author, reasons, person, domain, since, limit
+scryer-core ask 'entities[tier=HOT] domains[dmarc=none] limit 20'
+scryer-core ask 'persons[search=zwik] entities[sector=wodociagi]'
+scryer-core ask 'tenders[cpv=72*,status=nowy] limit 20'
+scryer-core ask 'traces[person="Jan Kowalski"] limit 20'
+# polskie aliasy nadal działają:
 scryer-core ask 'podmioty[tier=HOT] domeny[dmarc=brak] limit 20'
-scryer-core ask 'osoby[szukaj=zwik] podmioty[sektor=wodociagi]'
 scryer-core ask 'podmioty[szukaj="zwik police"] limit 10'
 
 # opcjonalne API HTTP (domyślnie 127.0.0.1:8787; dashboard jest w TUI):
@@ -115,9 +128,14 @@ tierów, sektory, podatność HOT bez DMARC, top leady i oś zdarzeń.
 - **Podmioty / Domeny / Przetargi / Interakcje** — listy z wyszukiwaniem (`/`),
 filtrami (`t`, `d`, `f`), sortowaniem (`s`) i panelem szczegółów (`Enter`).
 - **Graf** — mosty grafu i huby wspólnej infrastruktury (MX/NS/IP).
-- **Zapytanie** (`:`) — język dQuery (`podmioty[tier=HOT] domeny[dmarc=brak] limit 20`);
-  obiekty: podmioty, domeny, osoby, przetargi, interakcje, notatki, sygnały; filtr `szukaj=`
-  działa pełnotekstowo, także bez polskich znaków.
+- **Zapytanie** (`:`) — język dQuery (english-first: `entities[tier=HOT] domains[dmarc=none] limit 20`);
+  obiekty: entities, domains, persons, tenders, interactions, notes, signals, traces
+  (polskie aliasy: podmioty, domeny, osoby, przetargi, interakcje, notatki, sygnały, ślady);
+  filtr `search=`/`szukaj=` działa pełnotekstowo, także bez polskich znaków.
+- **Publiczne ślady osoby** — w widoku Zapytanie wpisz `person Jan Kowalski` i naciśnij
+  `Enter`: szuka w otwartych źródłach (DDG, zapasowo Bing), zbiera linki i snippety,
+  dopasowuje lokalne wpisy i zapisuje wszystko w tabeli `slad` (dedupe po URL).
+  Źródła są wyłącznie publiczne; bez danych prywatnych.
 - **Internet w TUI** — w widoku Zapytanie wpisz `internet <fraza>` (albo `web <fraza>`)
   i naciśnij `Enter`: szuka w DuckDuckGo, sprawdza DNS/WWW znalezionych domen,
   zapisuje je do bazy i wyświetla listę. Klawisz `i` otwiera widok z gotowym prefiksem.
@@ -173,7 +191,7 @@ src/
 ├── bip.rs      — konektor rejestru BIP (ZIP/XML gov.pl, klasyfikacja sektorów KSC)
 ├── bzp.rs      — konektor API BZP + scoring przetargów pod Talus
 ├── talus.rs    — integracja z Talus EDR (alerty JSON/JSONL → sygnały + link)
-├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP/BIP, notatki, sygnały, eksport JSONL + sha256, recon)
+├── ontology.rs — ontologia SQLite (schemat, indeksy, import leadów/BZP/BIP, notatki, sygnały, ślady osób, eksport JSONL + sha256, recon)
 ├── query.rs    — dQuery: język zapytań decyzyjnych + wyszukiwanie globalne
 ├── graphx.rs   — analityka grafu (mosty, komponenty, huby infrastruktury)
 ├── tui.rs      — terminalowy dashboard (Canvas → ANSI, crossterm)
@@ -188,7 +206,7 @@ Benchmark: Palantir Ontology (obiekty + linki + akcje + audyt), OpenCTI/Maltego
 
 | Warstwa | Co jest w Scryerze |
 |---|---|
-| **Dane** | podmiot, domena, osoba, przetarg, interakcja, wskaźnik infrastruktury, notatka, sygnał (Talus); źródła (`zrodla`, `audyt`) |
+| **Dane** | podmiot, domena, osoba, przetarg, interakcja, wskaźnik infrastruktury, notatka, sygnał (Talus), ślad osoby (OSINT); źródła (`zrodla`, `audyt`) |
 | **Logika** | scoring z rozbiciem punktów, dQuery, NL `ask`, scoring BZP pod Talus, graf (mosty, huby, ścieżki) |
 | **Kinetyka** | notatki analityka (CLI/API, zawsze z audytem), suppression w `send`, akta interakcji |
 | **Dowody** | eksport JSONL wszystkich tabel + `manifest.json` i `manifest.sha256` do weryfikacji |
